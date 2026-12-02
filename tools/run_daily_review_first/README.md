@@ -1,5 +1,9 @@
 # Bat Daily review-first update
 
+## 3 December 2026: V2 recogniser evaluation
+
+The [GUARD-6 replay handoff](guard6_report_20261203/README.md) documents the installed report-only evaluation and initial Audible Check results. The old PASS-1 promotion report does not evaluate GUARD-6.
+
 ## 3 December 2026 field update
 
 See the [V3 and Acoustic Review handoff](field_v3_review_20261203/README.md) for the installed source patch, verification results and follow-up evaluation. The 23 November installer below does not contain this field update.

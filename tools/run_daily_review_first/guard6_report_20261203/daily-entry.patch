@@ -1,0 +1,15 @@
+diff --git a/BatDailyTool/review_first_daily.py b/BatDailyTool/review_first_daily.py
+--- a/BatDailyTool/review_first_daily.py
++++ b/BatDailyTool/review_first_daily.py
+@@ -833,5 +833,6 @@
+-        # PASS-1 daily trial, after review and reports, inside the daily lock.
+-        with state.timed("RT first-pass field trial"):
+-            trial = subprocess.run([sys.executable, str(TOOL/"RT_First_Pass"/"rt_trial.py"), str(root)])
+-            if trial.returncode:
+-                print("RT first-pass trial incomplete. See Daily_Run_Reports/RT_First_Pass/last_error.txt.")
++        # Report-only replay for the deployed RT build. Never queue a recorder change.
++        with state.timed("RT GUARD-6 recogniser evaluation"):
++            trial = subprocess.run([sys.executable, str(TOOL/"RT_First_Pass"/"guard6_report.py"),
++                                    str(root), "--publish"])
++            if trial.returncode:
++                print("RT GUARD-6 evaluation incomplete. See Daily_Run_Reports/RT_First_Pass/guard6_last_error.txt.")
