@@ -1,5 +1,9 @@
 # Bat Daily review-first update
 
+## 3 December 2026 field update
+
+See the [V3 and Acoustic Review handoff](field_v3_review_20261203/README.md) for the installed source patch, verification results and follow-up evaluation. The 23 November installer below does not contain this field update.
+
 ## 23 November 2026 cumulative Windows installer
 
 Use [BatDaily_Full_Session_Review.zip](rt_import_update/BatDaily_Full_Session_Review.zip) for the field installation.  Extract the ZIP and run `Install_Full_Daily_Review.bat` after the current daily run finishes.  The installer supports the inspected installation both before and after the earlier RT update.

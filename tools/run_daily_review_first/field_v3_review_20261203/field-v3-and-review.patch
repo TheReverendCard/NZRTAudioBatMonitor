@@ -1,0 +1,965 @@
+diff --git a/BatDailyTool/acoustic_review.py b/BatDailyTool/acoustic_review.py
+--- a/BatDailyTool/acoustic_review.py
++++ b/BatDailyTool/acoustic_review.py
+@@ -31,7 +31,7 @@
+ 
+ 
+ def is_rt_pair(row):
+-    return row.get("pair_family") in ("AR4_RT", "XiaoSD_RT")
++    return row.get("pair_family") in rt.PAIR_FAMILIES
+ 
+ 
+ def review_token(root, row, media_cache=None):
+@@ -94,10 +94,10 @@
+     report["errors"] = list(dict.fromkeys(report.get("errors", []) + new["issues"]))
+     report["pair_counts"] = {
+         family: sum(row["pair_family"] == family for row in report["pairs"])
+-        for family in ("AR4_XiaoSD", "AR4_RT", "XiaoSD_RT")
++        for family in ("AR4_XiaoSD", *rt.PAIR_FAMILIES)
+     }
+     report["reviewer_version"] = VERSION
+-    report["message"] = "New comparisons require human grades 4 or 5. Saved matches remain available."
++    report["message"] = "Reference recordings require grades 4–5. V3 grade 3 clips are available for manual comparison. Saved matches remain available."
+     return report
+ 
+ 
+@@ -124,6 +124,23 @@
+     if is_rt_pair(row):
+         return rt.acoustic_suggestion(root, row, centre_shift, search_seconds)
+     return _suggest_legacy(root, row, centre_shift, search_seconds)
++
++
++def nights_with_pairs(root, report_progress=None):
++    """Offer exactly the dates the confirmed-scope reviewer can populate."""
++    eligible, failed = [], []
++    for night in legacy.available_nights(root):
++        try:
++            # Use the exact existing pairing eligibility without hashing review tokens.
++            # One candidate per source group is enough to decide a night's inclusion.
++            if (_compute_legacy(root, night, top_k=1, scope="confirmed")["pairs"]
++                    or rt.compute(root, night, top_k=1, candidate_only=True)["pairs"]):
++                eligible.append(night)
++        except (OSError, ValueError, KeyError, TypeError) as exc:
++            failed.append({"day": night, "error": str(exc)})
++        if report_progress is not None:
++            report_progress({"nights": list(eligible), "failed": list(failed), "complete": False})
++    return {"nights": eligible, "failed": failed}
+ 
+ 
+ class DisplayedSourceChanged(ValueError):
+@@ -139,6 +156,32 @@
+         raise ValueError("Unknown recording day")
+     nonce = secrets.token_urlsafe(25)
+     lock = threading.RLock()
++    night_lock = threading.Lock()
++    night_cache = None
++
++    night_worker = None
++
++    def review_nights(refresh=False):
++        nonlocal night_cache, night_worker
++        def publish(progress):
++            nonlocal night_cache
++            with night_lock:
++                night_cache = progress
++
++        def scan():
++            try:
++                publish({**nights_with_pairs(root, publish), "complete": True})
++            except Exception as exc:
++                with night_lock:
++                    progress = night_cache.copy()
++                publish({**progress, "complete": True, "error": str(exc)})
++        with night_lock:
++            if night_cache is None or (refresh and night_cache["complete"]):
++                night_cache = {"nights": [], "failed": [], "complete": False}
++                night_worker = threading.Thread(target=scan, name="acoustic-night-index", daemon=True)
++                night_worker.start()
++            return night_cache
++
+     template = Path(__file__).with_name("acoustic_review.html").read_text(encoding="utf-8")
+     changed_message = "Recording media, grades or timestamps changed since this pair was displayed.  Refresh the pair and review it again before continuing."
+ 
+@@ -180,7 +223,7 @@
+                     page = template.replace("__TOKEN__", nonce).replace("__DAY__", day)
+                     return self.send_body(page.encode("utf-8"), kind="text/html; charset=utf-8")
+                 if path.path == "/nights":
+-                    return self.send_json(legacy.available_nights(root))
++                    return self.send_json(review_nights(query.get("refresh") == ["1"]))
+                 if path.path in ("/state", "/image"):
+                     recording_day = query.get("day", [day])[0]
+                     evidence_scope = scope(query.get("scope", ["confirmed"])[0])
+diff --git a/BatDailyTool/acoustic_review.html b/BatDailyTool/acoustic_review.html
+--- a/BatDailyTool/acoustic_review.html
++++ b/BatDailyTool/acoustic_review.html
+@@ -3,34 +3,40 @@
+ <head>
+   <meta charset="utf-8">
+   <meta name="viewport" content="width=device-width,initial-scale=1">
+-  <title>Acoustic review · AR4, XiaoSD and RT</title>
++  <title>Acoustic review · AR4, XiaoSD, RT and V3</title>
+   <style>
+     :root{font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#20343f;background:#f3f6f7;color-scheme:light}
+     *{box-sizing:border-box}body{max-width:1240px;margin:26px auto;padding:0 20px 44px}h1{font-size:27px;line-height:1.2;letter-spacing:-.4px;margin:0 0 10px}h2{font-size:17px;margin:0}p{margin:8px 0}.intro{max-width:1000px;color:#4c626d}.eyebrow{font-size:12px;font-weight:750;letter-spacing:1.1px;text-transform:uppercase;color:#27736d;margin-bottom:7px}
+     .panel{background:#fff;border:1px solid #cddadf;border-radius:12px;padding:18px;margin:17px 0;box-shadow:0 1px 2px #213e4a06}.toolbar,.line{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}label{display:block;font-size:13px;font-weight:650;color:#344d59}select,input,button{font:inherit;font-size:14px;border:1px solid #aebfc7;border-radius:6px;padding:8px 10px;color:#20343f;background:white}select,input{display:block;max-width:100%;margin-top:5px}select{min-height:39px}button{cursor:pointer;font-weight:600;background:#f5f8fa;min-height:39px}button:hover{background:#eaf1f3}button:disabled{opacity:.45;cursor:default}button.primary{background:#236e66;color:#fff;border-color:#236e66}button.primary:hover{background:#1b5b54}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #83beb6;outline-offset:2px}.grow{flex:1;min-width:230px}.wide{flex:1;min-width:260px}#pair{width:100%}.small{font-size:12px;color:#647681}.note{font-size:13px;color:#536b77}.counts{display:flex;gap:10px;flex-wrap:wrap;margin:15px 0 9px}.count{border:1px solid #dce6e9;border-radius:7px;padding:6px 11px;background:#f8fafb;font-size:13px}.count strong{font-size:16px;margin-right:5px;color:#224b57}.count.rt{background:#f4f0f9;border-color:#ded2e9}.count.rt strong{color:#6a4785}
+     details{border-top:1px solid #e0e7ea;padding-top:10px;margin-top:12px}summary{cursor:pointer;font-size:13px;font-weight:650;color:#694d29}#issueList{font-size:13px;color:#5c5350;margin:9px 0 0;padding-left:21px;overflow-wrap:anywhere}.panel-title{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}.badge{font-size:12px;font-weight:650;white-space:nowrap;padding:3px 9px;border:1px solid #cddcde;border-radius:20px;background:#f2f7f6;color:#3e625f}.badge.match{color:#165b41;background:#eaf6ef;border-color:#c1dfce}.badge.reject{color:#854d37;background:#fbf1eb;border-color:#ead1c2}.badge.unsure{color:#80651e;background:#fbf7e7;border-color:#e8dca7}.files{font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;color:#475d6a}.clock-note{font-size:13px;color:#526975;padding:9px 11px;background:#f5f8fa;border-radius:7px;margin:12px 0}.warning{font-size:13px;color:#805126;background:#fff7e8;border:1px solid #eed8ae;border-radius:7px;padding:9px 11px;margin:10px 0;white-space:pre-wrap}.warning[hidden],details[hidden],[hidden]{display:none!important}
+-    .viewport{overflow-x:auto;border:1px solid #c8d5db;border-radius:7px;background:#f9fbfc;margin-top:12px;scrollbar-gutter:stable}.pairplot{position:relative;min-width:760px}.track-label{height:28px;padding:4px 12px;font-size:12px;font-weight:700;color:#435d6a}.track{position:relative;height:180px;overflow:hidden;background:#14152b}.track img{position:absolute;top:0;height:180px;max-width:none;visibility:hidden}.track.adjustable{cursor:ew-resize;touch-action:none}.loading{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;color:#e4edf0;background:#15172ce6;font-size:13px;pointer-events:none}.loading.error{background:#381f30eb;color:#ffd4cb}.axis{position:relative;height:28px;background:#f6f9fa;border-top:1px solid #d7e1e5;overflow:hidden}.tick{position:absolute;top:0;height:6px;border-left:1px solid #9faeb7}.tick span{position:absolute;top:7px;left:0;transform:translateX(-50%);font-size:10px;color:#5d7180;white-space:nowrap}.scale-note{font-size:12px;color:#657782;margin:6px 0 14px}.shift-controls{align-items:center;gap:8px}.shift-field{min-width:140px}#shiftInput{width:120px;font-variant-numeric:tabular-nums}#slider{flex:1;min-width:220px;margin:12px 5px;accent-color:#236e66;padding:0;min-height:30px}.minor-buttons{display:flex;gap:6px;flex-wrap:wrap}.minor-buttons button{font-size:12px;padding:7px 9px;min-height:34px}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}.status{white-space:pre-wrap;overflow-wrap:anywhere;min-height:22px;font-size:13px;margin-top:12px;color:#436473}.status.error{color:#9a3729}.status.success{color:#1f6b4c}.empty{padding:24px;text-align:center;color:#5c7180}#notes{width:100%}.footnote{font-size:12px;color:#687e89;margin-top:12px}
++    .acoustic-night-row{display:flex;align-items:center;gap:8px;margin-top:12px}.acoustic-night-row>.viewport{flex:1;min-width:0;margin-top:0}.acoustic-night-arrow{flex:0 0 38px;padding:4px;font-size:20px}.viewport{overflow-x:auto;border:1px solid #c8d5db;border-radius:7px;background:#f9fbfc;margin-top:12px;scrollbar-gutter:stable}.pairplot{position:relative;min-width:760px}.track-label{height:28px;padding:4px 12px;font-size:12px;font-weight:700;color:#435d6a}.track{position:relative;height:180px;overflow:hidden;background:#14152b}.track img{position:absolute;top:0;height:180px;max-width:none;visibility:hidden}.track::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
++      background-image:linear-gradient(to right,rgba(255,255,255,.28) 1px,transparent 1px),
++                       linear-gradient(to right,rgba(255,255,255,.12) 1px,transparent 1px);
++      background-size:var(--acoustic-grid-major,140px) 100%,var(--acoustic-grid-minor,35px) 100%;
++      background-position:var(--acoustic-grid-zero,0px) 0;
++      background-repeat:repeat-x}
++    .track.adjustable{cursor:ew-resize;touch-action:none}.loading{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;color:#e4edf0;background:#15172ce6;font-size:13px;pointer-events:none}.loading.error{background:#381f30eb;color:#ffd4cb}.axis{position:relative;height:28px;background:#f6f9fa;border-top:1px solid #d7e1e5;overflow:hidden}.tick{position:absolute;top:0;height:6px;border-left:1px solid #9faeb7}.tick span{position:absolute;top:7px;left:0;transform:translateX(-50%);font-size:10px;color:#5d7180;white-space:nowrap}.scale-note{font-size:12px;color:#657782;margin:6px 0 14px}.shift-controls{align-items:center;gap:8px}.shift-field{min-width:140px}#shiftInput{width:120px;font-variant-numeric:tabular-nums}#slider{flex:1;min-width:220px;margin:12px 5px;accent-color:#236e66;padding:0;min-height:30px}.minor-buttons{display:flex;gap:6px;flex-wrap:wrap}.minor-buttons button{font-size:12px;padding:7px 9px;min-height:34px}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}.status{white-space:pre-wrap;overflow-wrap:anywhere;min-height:22px;font-size:13px;margin-top:12px;color:#436473}.status.error{color:#9a3729}.status.success{color:#1f6b4c}.empty{padding:24px;text-align:center;color:#5c7180}#notes{width:100%}.footnote{font-size:12px;color:#687e89;margin-top:12px}
+     @media(max-width:650px){body{padding:0 11px 28px;margin-top:18px}h1{font-size:23px}.panel{padding:13px}.toolbar{gap:10px}.grow,.wide{min-width:180px;flex-basis:100%}#filter{width:100%}.actions button{flex:1 1 auto}.shift-controls{align-items:flex-end}#slider{flex-basis:100%;margin:2px 0}.count{padding:5px 8px}}
+   </style>
+ </head>
+ <body>
+   <header>
+     <div class="eyebrow">Bat Daily · acoustic comparisons</div>
+-    <h1>AR4, XiaoSD and RT acoustic review</h1>
++    <h1>AR4, XiaoSD, RT and V3 acoustic review</h1>
+     <p class="intro">Compare the same bat call across recordings.  New pairs require human grades 4 or 5 on both recordings.  Saved decisions remain available if grades later change.</p>
+   </header>
+ 
+   <section class="panel" aria-label="Choose recordings">
+     <div class="toolbar">
+       <label>Recording night<select id="day" aria-label="Recording night"></select></label>
+-      <label>Recorder comparison<select id="family"><option value="all">All recorder pairs</option><option value="AR4_XiaoSD">AR4 ↔ XiaoSD</option><option value="AR4_RT">AR4 ↔ RT</option><option value="XiaoSD_RT">XiaoSD ↔ RT</option></select></label>
++      <label>Recorder comparison<select id="family"><option value="all">All recorder pairs</option><option value="AR4_XiaoSD">AR4 ↔ XiaoSD</option><option value="AR4_RT">AR4 ↔ RT</option><option value="XiaoSD_RT">XiaoSD ↔ RT</option><option value="AR4_V3">AR4 ↔ V3</option><option value="XiaoSD_V3">XiaoSD ↔ V3</option><option value="RT_V3">RT ↔ V3</option></select></label>
+       <label class="grow">Find a recording<input id="filter" type="search" placeholder="Filename, time or device" autocomplete="off"></label>
+       <button id="refresh" type="button">Refresh suggestions</button>
+     </div>
+     <div class="counts" id="counts" aria-live="polite">
+       <span class="count"><strong id="ar4Count">0</strong>AR4 recordings</span>
+       <span class="count"><strong id="sdCount">0</strong>XiaoSD WAVs</span>
+-      <span class="count rt"><strong id="rtCount">0</strong>validated RT recordings</span>
++      <span class="count rt"><strong id="rtCount">0</strong>validated RT recordings</span><span class="count"><strong id="v3Count">0</strong>validated V3 WAVs</span>
+       <span class="count"><strong id="pairCount">0</strong>candidate pairs</span>
+     </div>
+     <p id="rtStatus" class="note"></p>
+@@ -44,7 +50,9 @@
+     <div id="fileinfo" class="files"></div>
+     <p id="clockNote" class="clock-note">Recording times help find candidates.  The spectrograms show whether the call patterns agree.</p>
+     <div id="validationNotice" class="warning" role="status" hidden></div>
+-    <div class="viewport" id="viewport">
++    <div class="acoustic-night-row">
++      <button class="acoustic-night-arrow" id="prevNight" type="button" aria-label="Previous matching night" disabled>←</button>
++      <div class="viewport" id="viewport">
+       <div class="pairplot" id="pairplot">
+         <div id="leftLabel" class="track-label">Reference recording · 18–46 kHz</div>
+         <div class="track" id="ar"><img id="arimg" alt="Reference recording spectrogram"><div id="arloading" class="loading" role="status">Choose a candidate pair</div></div>
+@@ -52,8 +60,10 @@
+         <div class="track adjustable" id="xx"><img id="xximg" alt="Adjustable recording spectrogram"><div id="xxloading" class="loading" role="status">Choose a candidate pair</div></div>
+         <div id="axis" class="axis" aria-hidden="true"></div>
+       </div>
+-    </div>
+-    <p id="scaleNote" class="scale-note">Both spectrograms share a time scale and frequency range.  Each recording has its own contrast adjustment.</p>
++      </div>
++      <button class="acoustic-night-arrow" id="nextNight" type="button" aria-label="Next matching night" disabled>→</button>
++    </div>
++    <p id="scaleNote" class="scale-note">Both spectrograms share a time scale and frequency range. Vertical guides mark 0.25 s, with a stronger line each second.</p>
+     <div class="line shift-controls">
+       <label class="shift-field"><span id="moveLabel">Move lower recording</span><input id="shiftInput" type="number" min="-300" max="300" step="0.01" value="0" aria-label="Lower recording shift in seconds"></label>
+       <input id="slider" type="range" min="-300" max="300" step="0.01" value="0" aria-label="Move the lower recording in seconds">
+@@ -83,9 +93,74 @@
+     'use strict';
+     const TOKEN='__TOKEN__', INITIAL_DAY='__DAY__', PPS=140, LIMIT=300;
+     const $=id=>document.getElementById(id);
+-    const FAMILY_LABELS={AR4_XiaoSD:'AR4 ↔ XiaoSD',AR4_RT:'AR4 ↔ RT',XiaoSD_RT:'XiaoSD ↔ RT'};
++    const FAMILY_LABELS={AR4_XiaoSD:'AR4 ↔ XiaoSD',AR4_RT:'AR4 ↔ RT',XiaoSD_RT:'XiaoSD ↔ RT',AR4_V3:'AR4 ↔ V3',XiaoSD_V3:'XiaoSD ↔ V3',RT_V3:'RT ↔ V3'};
+     let data=null,current=null,initial=0,shift=0,renderedPair=null,imageRequest=0,loadRequest=0,operationRequest=0,drag=null,saving=false;
+     const drafts=new Map();
++    let matchingNights=[], checkingNights=false, pendingNight=null;
++
++    function nightAt(delta){
++      const index=matchingNights.indexOf($('day').value);
++      return index<0?null:(matchingNights[index+delta]||null);
++    }
++    function updateNightButtons(){
++      for(const [id,delta,label] of [['prevNight',1,'Previous matching night'],['nextNight',-1,'Next matching night']]){
++        const button=$(id),night=nightAt(delta);
++        button.disabled=!night;
++        button.title=night?label+' ('+night+')':'No '+label.toLowerCase();
++        button.setAttribute('aria-label',button.title);
++      }
++    }
++    function changeNight(night){
++      if(!night||!matchingNights.includes(night))return;
++      rememberDraft();
++      $('day').value=night;data=null;emptySelection('Loading recordings…');
++      updateNightButtons();load();
++    }
++    async function loadNights(refresh=false){
++      if(checkingNights)return;
++      const requested=$('day').value||INITIAL_DAY;
++      checkingNights=true;$('refresh').disabled=true;
++      if(!matchingNights.length){
++        $('day').disabled=true;updateNightButtons();
++        status('Checking which nights have candidate pairs…');
++      }
++      let last=null;
++      try{
++        let route='/nights'+(refresh?'?refresh=1':'');
++        do {
++          const result=await api(route);last=result;route='/nights';
++          if(result.error)throw new Error(result.error);
++          if(!Array.isArray(result.nights))throw new Error('The recording-night list is invalid.');
++          const selected=$('day').value||requested;
++          // During a refresh, retain the existing view until its replacement is known.
++          if(!refresh||result.complete){
++            matchingNights=result.nights;
++            $('day').replaceChildren();
++            for(const night of matchingNights){
++              const option=document.createElement('option');option.value=night;option.textContent=night;$('day').append(option);
++            }
++            $('day').disabled=!matchingNights.length;
++            if(matchingNights.length){
++              const chosen=matchingNights.includes(selected)?selected:matchingNights[0];
++              $('day').value=chosen;
++              if(data?.day!==chosen&&pendingNight!==chosen){
++                rememberDraft();data=null;emptySelection('Loading recordings…');load();
++              }
++            } else if(result.complete) {
++              loadRequest++;rememberDraft();data=null;
++              emptySelection('No nights currently have candidate pairs.');$('pair').replaceChildren();
++              status(result.failed?.length?'Some nights could not be checked. Use Refresh suggestions to retry.':'No candidate pairs found.');
++            }
++            updateNightButtons();
++          }
++          if(!result.complete)await new Promise(resolve=>setTimeout(resolve,750));
++        } while(!last.complete);
++        const failures=last.failed||[];
++        $('day').title=failures.length?'Could not check: '+failures.map(x=>x.day).join(', '):'Only nights with candidate pairs';
++        if(refresh&&data&&data.day===$('day').value)await load(current?.pair_id,{shift,forceImages:true});
++      }catch(error){status('Could not check matching nights: '+error.message,'error');}
++      finally{checkingNights=false;$('day').disabled=!matchingNights.length;$('refresh').disabled=false;updateNightButtons();}
++    }
+ 
+     const finite=n=>typeof n==='number'&&Number.isFinite(n);
+     const name=path=>String(path||'').split(/[\\/]/).pop();
+@@ -113,7 +188,12 @@
+       if(!current)return;
+       const [leftSeconds,rightSeconds]=durations(),origin=Math.min(0,shift)-.5,end=Math.max(leftSeconds,shift+rightSeconds,0)+.8;
+       const width=Math.max(760,(end-origin)*PPS);
+-      $('pairplot').style.width=width+'px';
++      const plot=$('pairplot');
++      plot.style.width=width+'px';
++      // Both overlays share the reference time origin; the lower image moves underneath.
++      plot.style.setProperty('--acoustic-grid-zero',(-origin*PPS)+'px');
++      plot.style.setProperty('--acoustic-grid-major',PPS+'px');
++      plot.style.setProperty('--acoustic-grid-minor',(PPS/4)+'px');
+       $('arimg').style.left=(-origin*PPS)+'px';$('xximg').style.left=((shift-origin)*PPS)+'px';
+       $('arimg').style.width=(leftSeconds*PPS)+'px';$('xximg').style.width=(rightSeconds*PPS)+'px';
+       const axis=$('axis');axis.replaceChildren();
+@@ -154,7 +234,7 @@
+         if(model.warning)message+=model.warning+'  ';
+       }else{
+         message=label(current)+' clock estimate:  '+seconds(initial)+' s for the lower recording.  '+
+-          'RT time basis:  '+String(current.wav_time_basis||current.right?.time_basis||'validated recording receipt')+'.  '+
++          'Lower recording time basis:  '+String(current.wav_time_basis||current.right?.time_basis||'validated recording receipt')+'.  '+
+           'Clock fits remain specific to this recorder pair and session.';
+       }
+       $('clockNote').textContent=message;
+@@ -224,7 +304,7 @@
+       pick(placement);
+     }
+     function showSummary(){
+-      $('ar4Count').textContent=data.ar4_count??0;$('sdCount').textContent=data.wav_count??0;$('rtCount').textContent=data.rt_count??0;$('pairCount').textContent=data.candidate_count??data.pairs.length;
++      $('ar4Count').textContent=data.ar4_count??0;$('sdCount').textContent=data.wav_count??0;$('rtCount').textContent=data.rt_count??0;$('v3Count').textContent=data.rt_counts?.V3??0;$('pairCount').textContent=data.candidate_count??data.pairs.length;
+       $('rtStatus').textContent=data.rt_count?'RT comparisons use validated WAV audio and recording timestamps.':'No validated RT WAVs were found for this night.  Logged RT events alone cannot supply a spectrogram.';
+       const problems=(data.errors||[]).map(item=>typeof item==='string'?item:JSON.stringify(item));
+       $('issues').hidden=!problems.length;$('issueSummary').textContent='Source notes ('+problems.length+')';$('issueList').replaceChildren();
+@@ -232,6 +312,7 @@
+     }
+     async function load(preserve,options={}){
+       const day=$('day').value;if(!day)return;
++      pendingNight=day;
+       const request=++loadRequest;status('Loading comparisons for '+day+'…');$('refresh').disabled=true;
+       try{
+         const result=await api('/state?day='+encodeURIComponent(day)+'&scope=confirmed');
+@@ -239,7 +320,7 @@
+         if(!Array.isArray(result.pairs))throw new Error('The reviewer did not return a candidate list.');
+         data=result;showSummary();populate(preserve,options);
+       }catch(error){if(request===loadRequest){emptySelection('The candidate list could not be loaded.');status('Could not load comparisons:  '+error.message,'error');}}
+-      finally{if(request===loadRequest)$('refresh').disabled=false;}
++      finally{if(request===loadRequest){pendingNight=null;$('refresh').disabled=checkingNights;}}
+     }
+     async function suggest(){
+       if(!current)return;
+@@ -272,8 +353,10 @@
+     $('pair').addEventListener('change',()=>pick());
+     $('family').addEventListener('change',()=>populate(current?.pair_id));
+     $('filter').addEventListener('input',()=>populate(current?.pair_id));
+-    $('refresh').addEventListener('click',()=>load(current?.pair_id,{shift,forceImages:true}));
+-    $('day').addEventListener('change',()=>{rememberDraft();data=null;emptySelection('Loading recordings…');load();});
++    $('refresh').addEventListener('click',()=>loadNights(true));
++    $('day').addEventListener('change',()=>changeNight($('day').value));
++    $('prevNight').addEventListener('click',()=>changeNight(nightAt(1)));
++    $('nextNight').addEventListener('click',()=>changeNight(nightAt(-1)));
+     $('slider').addEventListener('input',event=>manualShift(event.target.value));
+     $('shiftInput').addEventListener('change',event=>manualShift(event.target.value));
+     document.querySelectorAll('[data-adjust]').forEach(button=>button.addEventListener('click',()=>manualShift(Math.round((shift+Number(button.dataset.adjust))*1000)/1000)));
+@@ -283,14 +366,7 @@
+     $('xx').addEventListener('pointermove',event=>{if(drag)manualShift(drag.shift+(event.clientX-drag.x)/PPS);});
+     for(const event of ['pointerup','pointercancel'])$('xx').addEventListener(event,()=>{drag=null;});
+     setEnabled(false);
+-    (async()=>{
+-      try{
+-        const nights=await api('/nights');if(!Array.isArray(nights))throw new Error('The recording-night list is invalid.');
+-        for(const night of nights){const option=document.createElement('option');option.value=night;option.textContent=night;$('day').append(option);}
+-        if(!nights.length){emptySelection('No recording nights are available.  Import recordings through the daily workflow first.');return;}
+-        $('day').value=nights.includes(INITIAL_DAY)?INITIAL_DAY:nights[0];await load();
+-      }catch(error){emptySelection('Recording nights could not be loaded.');status('Could not start the reviewer:  '+error.message,'error');}
+-    })();
++    loadNights();
+   </script>
+ </body>
+ </html>
+diff --git a/BatDailyTool/acoustic_rt.py b/BatDailyTool/acoustic_rt.py
+--- a/BatDailyTool/acoustic_rt.py
++++ b/BatDailyTool/acoustic_rt.py
+@@ -30,7 +30,8 @@
+ MAX_NIGHT_CANDIDATES = 2500
+ MAX_IMAGE_SECONDS = 30
+ MAX_RELATIVE_SHIFT_S = 300
+-PAIR_FAMILIES = {"AR4_RT": ("AR4", "RT"), "XiaoSD_RT": ("XiaoSD", "RT")}
++PAIR_FAMILIES = {"AR4_RT": ("AR4", "RT"), "XiaoSD_RT": ("XiaoSD", "RT"),
++                 "AR4_V3": ("AR4", "V3"), "XiaoSD_V3": ("XiaoSD", "V3"), "RT_V3": ("RT", "V3")}
+ _WRITE_LOCK = threading.RLock()
+ 
+ 
+@@ -81,7 +82,7 @@
+     for name, recorders in PAIR_FAMILIES.items():
+         if (left.get("recorder"), right.get("recorder")) == recorders:
+             return name
+-    raise ValueError("RT comparisons require AR4 or XiaoSD on the left and RT on the right")
++    raise ValueError("Unsupported recorder combination")
+ 
+ 
+ def pair_id(left, right):
+@@ -251,7 +252,7 @@
+         "bmp": left["source"], "wav": right["source"],
+         "bmp_start": left["start"], "wav_start": right["start"],
+         "bmp_seconds": left["duration"], "wav_seconds": right["duration"],
+-        "rate": right["rate"], "wav_kind": "RT", "wav_time_basis": right.get("time_basis", ""),
++        "rate": right["rate"], "wav_kind": right["recorder"], "wav_time_basis": right.get("time_basis", ""),
+         "initial_shift_seconds": b0 - left["start"] - corr,
+         "clock_correction_seconds": corr, "clock_correction_basis": basis,
+         "clock_group": clock_group(day, _family(left, right), left, right),
+@@ -263,16 +264,16 @@
+         "validation_issues": list(validation_issues),
+         "bat_evidence": left.get("evidence", ""), "human_grade": left.get("human_grade"),
+         "xiao_evidence": right.get("evidence", ""), "xiao_grade": right.get("human_grade"),
+-        "left_label": left["recorder"], "right_label": "RT " + str(right.get("device") or right.get("device_id") or ""),
++        "left_label": left["recorder"], "right_label": right["recorder"] + str(right.get("device") or right.get("device_id") or ""),
+     }
+ 
+ 
+-def compute(root, day, window_s=180.0, top_k=8, excluded=(), allowed_sources=None):
++def compute(root, day, window_s=180.0, top_k=8, excluded=(), allowed_sources=None, *, candidate_only=False):
+     root, day = Path(root), _day(day)
+     window_s = _number(window_s, "acoustic search window")
+     if not 0 <= window_s <= 86400 or isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
+         raise ValueError("Invalid acoustic candidate search limits")
+-    inventory, issues = sources.discover(root, day, excluded=excluded)
++    inventory, issues = sources.discover(root, day, excluded=excluded, **({"candidate_only": True} if candidate_only else {}))
+     issues = list(issues)
+     allowed = None if allowed_sources is None else set(allowed_sources)
+     if allowed is not None:
+@@ -315,14 +316,17 @@
+         models[key] = _fit_model(day, first["pair_family"], left, right, anchors)
+     legacy = _legacy_projection(root, day, issues) if any(s["recorder"] == "AR4" for s in inventory) else {}
+     rt = [s for s in inventory if s["recorder"] == "RT"]
+-    references = [s for s in inventory if s["recorder"] in ("AR4", "XiaoSD") and s.get("human_grade") in (4, 5)]
++    references = [s for s in inventory if s["recorder"] in ("AR4", "XiaoSD", "RT") and s.get("human_grade") in (4, 5)]
+     rt_groups = {}
+-    for source in rt:
+-        if source.get("human_grade") in (4, 5):
+-            rt_groups.setdefault(source["clock_id"], []).append(source)
++    for source in inventory:
++        if ((source["recorder"] == "RT" and source.get("human_grade") in (4, 5)) or
++                (source["recorder"] == "V3" and source.get("human_grade") in (3, 4, 5))):
++            rt_groups.setdefault((source["recorder"], source["clock_id"]), []).append(source)
+     pairs = {}
+     for left in references:
+-        for candidates in rt_groups.values():
++        for (recorder, _clock), candidates in rt_groups.items():
++            if (left["recorder"], recorder) not in PAIR_FAMILIES.values():
++                continue
+             possible = []
+             for right in candidates:
+                 pid = pair_id(left, right)
+@@ -347,7 +351,7 @@
+         ordered = saved + fresh[:max(0, MAX_NIGHT_CANDIDATES - len(saved))]
+         ordered.sort(key=lambda row: (row["bmp_start"], row["pair_family"], row["pair_id"]))
+         issues.append("Candidate display limit reached; all saved decisions were retained.")
+-    counts = {name: sum(s["recorder"] == name for s in inventory) for name in ("AR4", "XiaoSD", "RT")}
++    counts = {name: sum(s["recorder"] == name for s in inventory) for name in ("AR4", "XiaoSD", "RT", "V3")}
+     counts.update({family: sum(row["pair_family"] == family for row in ordered) for family in PAIR_FAMILIES})
+     counts["eligible_rt"] = sum(s.get("human_grade") in (4, 5) for s in rt)
+     counts["saved_decisions"] = len(decisions)
+@@ -593,7 +597,7 @@
+     report = {key: value for key, value in report.items() if key != "pairs"}
+     report.update({"records": records, "comparisons": comparisons,
+                    "comparison_count": len(comparisons), "comparison_group_count": len(records),
+-                   "scope": "Verified RT audio only.  Logs without recordings provide timing context, not acoustic evidence.",
++                   "scope": "Verified RT and V3 audio.  Logs without recordings provide timing context, not acoustic evidence.",
+                    "clock_policy": "All RT clock fits are restricted to their source pair and session.  No legacy calibration is modified."})
+     return report
+ 
+diff --git a/BatDailyTool/acoustic_rt_sources.py b/BatDailyTool/acoustic_rt_sources.py
+--- a/BatDailyTool/acoustic_rt_sources.py
++++ b/BatDailyTool/acoustic_rt_sources.py
+@@ -22,7 +22,7 @@
+ 
+ NZ = ZoneInfo("Pacific/Auckland")
+ _DAY = re.compile(r"\d{8}")
+-_FOLDER = re.compile(r"(AR4|Xiao|XiaoRT)\d{8}", re.I)
++_FOLDER = re.compile(r"(AR4|Xiao|XiaoRT|XiaoV3)\d{8}", re.I)
+ _SD_NAME = re.compile(r"(event|periodic)_(\d{8}T\d{6}Z)_(\d+)", re.I)
+ _RT_NAME = re.compile(r"(\d{8}_\d{6})_RT_([0-9a-fA-F]{8})_(\d+)_(\d+)")
+ _SHA = re.compile(r"[0-9a-f]{64}")
+@@ -246,9 +246,9 @@
+     path = _within(root, root.joinpath(*rel.parts))
+     family = _FOLDER.fullmatch(rel.parts[1])[1].lower()
+     if (family in ("ar4", "xiaort") and path.suffix.lower() != ".bmp") or \
+-            (family == "xiao" and path.suffix.lower() != ".wav"):
++            (family in ("xiao", "xiaov3") and path.suffix.lower() != ".wav"):
+         raise SourceError("Wrong canonical source format for recorder")
+-    if family == "xiaort" and rel.parts[1] != "XiaoRT" + day:
++    if family in ("xiaort", "xiaov3") and rel.parts[1] != {"xiaort": "XiaoRT", "xiaov3": "XiaoV3"}[family] + day:
+         raise SourceError("RT folder does not match its collection night")
+     return path, family
+ 
+@@ -430,6 +430,12 @@
+     if family == "xiao":
+         return _sd(root, day, path, cfg, ledger,
+                    _session_times(root, day) if session_times is None else session_times, refresh=refresh)
++    if family == "xiaov3":
++        from v3_sd_import import canonical_info
++        meta = canonical_info(path)
++        return _base(root, day, path, "V3", path, "wav", meta["utc_start"], meta["duration"], 192000,
++                     "V3 same-boot " + meta["time_source"] + " anchor",
++                     "V3:" + meta["boot"], meta["wav_sha256"], meta, ledger)
+     return _rt(root, day, path, cfg, ledger, refresh=refresh)
+ 
+ 
+@@ -448,7 +454,7 @@
+     return load_source(root, day, canonical)
+ 
+ 
+-def discover(root, day, excluded=()):
++def discover(root, day, excluded=(), *, candidate_only=False):
+     """Return valid media and visible per-source issues without changing files."""
+     sources, issues = [], []
+     try:
+@@ -481,6 +487,11 @@
+                 if related & excluded:
+                     continue
+                 try:
++                    if candidate_only:
++                        # Saved decisions are reloaded explicitly by the pairing engine.
++                        grade, _, _ = _review(root, path.with_suffix(".bmp"), ledger)
++                        if grade not in ((3, 4, 5) if family == "xiaov3" else (4, 5)):
++                            continue
+                     sources.append(_load(root, day, source, cfg, ledger, times))
+                 except (OSError, ValueError, KeyError, TypeError, ImportError, AttributeError) as exc:
+                     issues.append(source + ": " + str(exc))
+diff --git a/BatDailyTool/acoustic_rt_daily.py b/BatDailyTool/acoustic_rt_daily.py
+--- a/BatDailyTool/acoustic_rt_daily.py
++++ b/BatDailyTool/acoustic_rt_daily.py
+@@ -21,7 +21,7 @@
+     allowed = {
+         row["source"] for row in rows
+         if row.get("source") and (
+-            row.get("recorder") in ("AR4", "XIAO SD") or
++            row.get("recorder") in ("AR4", "XIAO SD", "XIAO V3") or
+             (row.get("recorder") == "XIAO RT" and row.get("kind") == "received RT WAV")
+         )
+     }
+@@ -57,12 +57,12 @@
+     records = added.get("comparisons", [])
+     body = [
+         '<section><h2>RT acoustic comparisons</h2>',
+-        '<p>AR4 ↔ RT and XiaoSD ↔ RT use the recorded audio.  New comparisons require human grades 4 or 5 on both recordings.</p>',
++        '<p>RT and V3 comparisons use recorded audio. References require grades 4 or 5. V3 grade 3 is included for manual comparison only.</p>',
+         '<p>' + str(added.get("rt_count", 0)) + ' validated RT recordings; ' + str(len(records)) + ' comparison(s).  ',
+         '<a href="' + target + '">Open aligned RT comparisons and recording details</a>.</p>',
+     ]
+     if records:
+-        body.append('<table><thead><tr><th>Recorders</th><th>Reference recording</th><th>RT recording</th><th>Result</th></tr></thead><tbody>')
++        body.append('<table><thead><tr><th>Recorders</th><th>Reference recording</th><th>Compared recording</th><th>Result</th></tr></thead><tbody>')
+         for row in records:
+             left, right = row.get("left", {}), row.get("right", {})
+             family = row.get("pair_family", "").replace("_", " ↔ ")
+@@ -72,10 +72,10 @@
+                         h(row.get("status", "awaiting review")) + '</a></td></tr>')
+         body.append('</tbody></table>')
+     else:
+-        body.append('<p>No eligible RT acoustic pairs on this night.  RT log entries alone have no waveform to compare.</p>')
++        body.append('<p>No eligible RT or V3 acoustic pairs on this night.  RT log entries alone have no waveform to compare.</p>')
+     for issue in added.get("issues", []):
+         body.append('<p>RT review notice:  ' + h(str(issue)) + '</p>')
+-    body.append('<p>RT pair alignments are retained separately from the existing AR4/XiaoSD clock correction.</p></section>')
++    body.append('<p>RT and V3 pair alignments are retained separately from the existing AR4/XiaoSD clock correction.</p></section>')
+     _replace_section(root / "Matched" / "Acoustic" / day / "index.html", "".join(body))
+ 
+ 
+diff --git a/BatDailyTool/v3_sd_import.py b/BatDailyTool/v3_sd_import.py
+new file mode 100644
+--- /dev/null
++++ b/BatDailyTool/v3_sd_import.py
+@@ -0,0 +1,190 @@
++"""Non-destructive intake for the Stream 04 SD archive staged under Bat."""
++import hashlib
++import io
++import json
++import os
++import re
++import struct
++import tempfile
++import wave
++import zlib
++from datetime import datetime, timedelta, timezone
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++NZ = ZoneInfo("Pacific/Auckland")
++SD = Path("V3_SD_Import") / "STREAM03"
++BOOT = re.compile(r"[0-9A-Fa-f]{8}")
++NAME = re.compile(r"(\d+)_(\d+)_(event|pulse)\.wav")
++CANON = re.compile(r"V3_([0-9A-F]{8})_(\d{8})_(event|pulse)")
++MIN_UTC_MS, MAX_UTC_MS = 1735689600000, 4102444800000
++
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def put_new(path, data):
++    """Publish complete bytes, with no possibility of replacing another file."""
++    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".v3-", delete=False) as file:
++        tmp = Path(file.name)
++        file.write(data)
++    try:
++        try:
++            os.link(tmp, path)
++        except FileExistsError:
++            return False
++        return True
++    finally:
++        tmp.unlink(missing_ok=True)
++
++
++def read_wav(raw):
++    with wave.open(io.BytesIO(raw)) as wav:
++        assert_format = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(),
++                         wav.getnframes(), wav.getcomptype())
++        if assert_format != (1, 2, 192000, 384000, "NONE"):
++            raise ValueError("unexpected Stream WAV format")
++        data = wav.readframes(384000)
++    if len(data) != 768000:
++        raise ValueError("truncated Stream WAV")
++    return data
++
++
++def night_for(start):
++    local = datetime.fromtimestamp(start, timezone.utc).astimezone(NZ)
++    return (local.date() - timedelta(days=int(local.hour < 12))).strftime("%Y%m%d")
++
++
++def sd_entry(path):
++    import annotation_care as care
++    m = NAME.fullmatch(path.name)
++    if not m or not BOOT.fullmatch(path.parent.name):
++        raise ValueError("unsupported Stream WAV name or boot")
++    boot = path.parent.name.upper()
++    seq, uptime, kind = int(m[1]), int(m[2]), m[3]
++    companions = [path, path.with_suffix(".evt"), path.with_suffix(".crc"),
++                  path.parent / "clock.csv", path.parent / "stream04.id"]
++    if not all(p.is_file() and care._no_links(p) for p in companions):
++        raise ValueError("missing or linked WAV/companion")
++    evt = companions[1].read_bytes()
++    up, signed_seq, score, pre, code, crc = struct.unpack("<qIiIII", evt)
++    if (up, signed_seq, code, crc) != (uptime, seq, {"event": 0, "pulse": 2}[kind], zlib.crc32(evt[:24])):
++        raise ValueError("event metadata identity or CRC mismatch")
++    if not 0 < pre <= 48128 or pre % 512:
++        raise ValueError("invalid pre-trigger sample count")
++    raw = path.read_bytes()
++    if companions[2].read_bytes() != struct.pack("<I", zlib.crc32(raw)):
++        raise ValueError("WAV CRC mismatch")
++    pcm = read_wav(raw)
++    anchors = []
++    for line in companions[3].read_text(encoding="ascii").splitlines():
++        f = line.split(",")
++        if (len(f) == 5 and f[0] == boot and f[1].isdigit() and f[2].isdigit()
++                and f[3] in ("WIFI_NTP", "LORA_OTD") and f[4] == "END"
++                and MIN_UTC_MS <= int(f[2]) < MAX_UTC_MS):
++            anchors.append((int(f[1]), int(f[2]), f[3]))
++    if not anchors:
++        raise ValueError("no same-boot UTC anchor; left on SD staging")
++    x, y, source = min(anchors, key=lambda a: (abs(a[0] - uptime), a[2] != "WIFI_NTP"))
++    start = (y + uptime - x) / 1000 - pre / 192000
++    return dict(schema="stream04-sd-import-1", boot=boot, sequence=seq, kind=kind,
++                utc_start=start, duration=2.0, time_source=source,
++                anchor_uptime_ms=x, anchor_utc_ms=y, trigger_uptime_ms=uptime,
++                pre_samples=pre, recogniser_score=score, wav_sha256=sha(raw)), raw, pcm
++
++
++def make_bmp(pcm):
++    from avianz_adapter import make_image
++    from PIL import Image
++    import numpy as np
++    pixels, _ = make_image(np.frombuffer(pcm, dtype="<i2"), 192000)
++    out = io.BytesIO()
++    Image.fromarray(pixels).save(out, format="BMP")
++    return out.getvalue()
++
++
++def import_sd(root, *, dry_run=False):
++    import annotation_care as care
++    import review_unreviewed_queue
++    root = Path(root)
++    archive = root / SD
++    result = {"accepted": 0, "created": 0, "preserved_grades": 0, "days": {}, "issues": []}
++    if not archive.is_dir() or not care._no_links(archive):
++        return result
++    for folder in sorted(archive.iterdir()):
++        if not BOOT.fullmatch(folder.name) or not folder.is_dir() or not care._no_links(folder):
++            continue
++        if not (folder / "stream04.id").is_file():
++            continue
++        for path in sorted(folder.glob("*.wav")):
++            if not NAME.fullmatch(path.name):
++                continue
++            try:
++                meta, raw, pcm = sd_entry(path)
++                day = night_for(meta["utc_start"])
++                target = root / day / ("XiaoV3" + day) / (
++                    "V3_{boot}_{sequence:08d}_{kind}.wav".format(**meta))
++                meta["archive_source"] = path.relative_to(root).as_posix()
++                bmp = target.with_suffix(".bmp")
++                receipt = target.with_suffix(".v3.json")
++                side = Path(str(bmp) + ".data")
++                staged_bmp = path.with_suffix(".bmp")
++                staged_side = Path(str(staged_bmp) + ".data")
++                if not all(not os.path.lexists(q) or care._no_links(q)
++                           for p in (target, bmp, receipt, side, staged_bmp, staged_side)
++                           for q in (p, p.parent, p.parent.parent)):
++                    raise ValueError("linked source or destination")
++                if receipt.exists():
++                    old = json.loads(receipt.read_text(encoding="utf-8-sig"))
++                    if any(old.get(k) != value for k, value in meta.items()):
++                        raise ValueError("existing V3 receipt conflicts")
++                    if not bmp.exists() or old.get("bmp_sha256") != sha(bmp.read_bytes()):
++                        raise ValueError("existing V3 spectrogram differs from receipt")
++                    image = bmp.read_bytes()
++                else:
++                    image = make_bmp(pcm)
++                    if bmp.exists() and bmp.read_bytes() != image:
++                        raise ValueError("existing V3 spectrogram conflicts")
++                if target.exists() and sha(target.read_bytes()) != meta["wav_sha256"]:
++                    raise ValueError("existing V3 WAV conflicts")
++                meta["bmp_sha256"] = sha(image)
++                grade_payload = None
++                if staged_side.exists() and not side.exists() and review_unreviewed_queue.human_grade(staged_side) is not None:
++                    if not staged_bmp.exists() or staged_bmp.read_bytes() != image:
++                        raise ValueError("staged grade's spectrogram differs from verified WAV")
++                    grade_payload = staged_side.read_bytes()
++                if not dry_run:
++                    target.parent.mkdir(parents=True, exist_ok=True)
++                    created = put_new(target, raw)
++                    created |= put_new(bmp, image)
++                    created |= put_new(receipt, (json.dumps(meta, indent=2) + "\n").encode("utf-8"))
++                    if grade_payload is not None:
++                        created |= put_new(side, grade_payload)
++                    result["created"] += int(created)
++                grade = review_unreviewed_queue.human_grade(side) if side.exists() else grade_payload is not None
++                result["preserved_grades"] += int(bool(grade))
++                result["accepted"] += 1
++                result["days"][day] = result["days"].get(day, 0) + 1
++            except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error, wave.Error) as exc:
++                result["issues"].append(path.relative_to(root).as_posix() + ": " + str(exc))
++    return result
++
++
++def canonical_info(path):
++    from annotation_care import _no_links
++    receipt = path.with_suffix(".v3.json")
++    bmp = path.with_suffix(".bmp")
++    if not all(_no_links(p) for p in (path, receipt, bmp)):
++        raise ValueError("linked V3 media or receipt")
++    d = json.loads(receipt.read_text(encoding="utf-8-sig"))
++    m = CANON.fullmatch(path.stem)
++    if (not m or d.get("schema") != "stream04-sd-import-1"
++            or (m[1], int(m[2]), m[3]) != (d["boot"], d["sequence"], d["kind"])
++            or d.get("duration") != 2.0 or d["time_source"] not in ("WIFI_NTP", "LORA_OTD")
++            or path.parent.name != "XiaoV3" + path.parent.parent.name
++            or night_for(d["utc_start"]) != path.parent.parent.name
++            or sha(path.read_bytes()) != d["wav_sha256"] or sha(bmp.read_bytes()) != d["bmp_sha256"]):
++        raise ValueError("V3 canonical media, time or receipt mismatch")
++    return d
++
+diff --git a/BatDailyTool/review_first_daily.py b/BatDailyTool/review_first_daily.py
+--- a/BatDailyTool/review_first_daily.py
++++ b/BatDailyTool/review_first_daily.py
+@@ -86,7 +86,7 @@
+                 state.reject(key,group_signature(bmp),exc)
+                 state.done("prepare",rel)
+                 continue
+-            if not path.parent.name.startswith("XiaoRT"):
++            if not path.parent.name.startswith(("XiaoRT", "XiaoV3")):
+                 try:
+                     with state.activity("WAV to BMP conversion"):
+                         daily.core.export_wav({"path":path},path.parent)
+@@ -95,7 +95,7 @@
+                     state.done("prepare",rel)
+                     continue
+             elif not bmp.is_file():
+-                raise RuntimeError("RT receipt exists but converted BMP is missing: "+str(bmp))
++                raise RuntimeError("Recorder intake is missing its prepared BMP: "+str(bmp))
+             if path.parent.name == "Xiao"+day:
+                 state.put("flac",rel)
+             # Persist the successful WAV export independently of the CLI batch.
+@@ -373,7 +373,7 @@
+ 
+ def night_media(state,day):
+     return list(state.db.execute("""SELECT path,sig FROM media WHERE kind='local'
+-        AND path>=? AND path<? AND (lower(path) LIKE '%.bmp' OR lower(path) LIKE '%.wav')
++        AND path>=? AND path<? AND lower(path) NOT LIKE '%/xiaov3%/%' AND (lower(path) LIKE '%.bmp' OR lower(path) LIKE '%.wav')
+         AND path NOT IN (SELECT path FROM quarantine)
+         AND substr(path,1,length(path)-4)||'.bmp' NOT IN (SELECT path FROM quarantine) ORDER BY path""",(day+"/",day+"0")))
+ 
+@@ -795,6 +795,12 @@
+                     state.db.execute("INSERT INTO versions VALUES ('rt-night-wav-v205',1)")
+                     state.db.commit()
+                 intake(state,daily,auto,max((d for d in days if d<=today),default=today))
++                from v3_sd_import import import_sd
++                v3 = import_sd(root)
++                print("V3 SD:", v3["accepted"], "verified;", v3["created"], "new or repaired;",
++                      v3["preserved_grades"], "with saved grades;", len(v3["issues"]), "issue(s)", flush=True)
++                for issue in v3["issues"]:
++                    print("V3 SD retained for inspection:", issue, flush=True)
+                 days=state.dates()
+                 for day in days:
+                     state.discover_day(day,args.force)
+diff --git a/BatDailyTool/daily_state.py b/BatDailyTool/daily_state.py
+--- a/BatDailyTool/daily_state.py
++++ b/BatDailyTool/daily_state.py
+@@ -10,7 +10,7 @@
+ from pathlib import Path
+ 
+ DATE = re.compile(r"\d{8}")
+-RECORDERS = ("AR4", "Xiao", "XiaoRT", "XiaoSD")
++RECORDERS = ("AR4", "Xiao", "XiaoRT", "XiaoSD", "XiaoV3")
+ 
+ 
+ def stamp(path):
+@@ -185,7 +185,7 @@
+                         if entry.is_symlink():
+                             continue
+                         if entry.is_dir(follow_symlinks=False):
+-                            if (recursive or (zone=="bulk" and re.fullmatch(r"(?:AR4|Xiao|XiaoRT|XiaoSD)\d{8}",entry.name,re.I))) and not linked(entry.stat(follow_symlinks=False)):
++                            if (recursive or (zone=="bulk" and re.fullmatch(r"(?:AR4|Xiao|XiaoRT|XiaoSD|XiaoV3)\d{8}",entry.name,re.I))) and not linked(entry.stat(follow_symlinks=False)):
+                                 children.append(entry.name)
+                             continue
+                         name = entry.name.lower()
+diff --git a/BatDailyTool/review_plot_audit.py b/BatDailyTool/review_plot_audit.py
+--- a/BatDailyTool/review_plot_audit.py
++++ b/BatDailyTool/review_plot_audit.py
+@@ -10,10 +10,10 @@
+         rows={}
+         for r in data.get('events',[]):
+             src=Path(r['source'])
+-            if r['recorder']=='XIAO SD':src=src.with_suffix('.bmp')
++            if r['recorder'] in ('XIAO SD','XIAO V3'):src=src.with_suffix('.bmp')
+             rows[src.as_posix()]=r
+         grades=Counter();plotted=Counter()
+-        for prefix in ('AR4','Xiao','XiaoRT'):
++        for prefix in ('AR4','Xiao','XiaoRT','XiaoV3'):
+             for p in (root/day/(prefix+day)).glob('*.bmp.data'):
+                 if p.with_suffix('').relative_to(root).as_posix() in excluded:continue
+                 try:
+diff --git a/BatDailyTool/daily_timeline.py b/BatDailyTool/daily_timeline.py
+--- a/BatDailyTool/daily_timeline.py
++++ b/BatDailyTool/daily_timeline.py
+@@ -1,4 +1,4 @@
+-"""Offline three-recorder timeline. Time coincidence is not acoustic identity."""
++"""Offline four-recorder timeline. Time coincidence is not acoustic identity."""
+ import csv
+ import html
+ import json
+@@ -13,6 +13,7 @@
+ 
+ import rt_logs
+ import annotation_care
++import timeline_night_navigation
+ 
+ NZ = ZoneInfo('Pacific/Auckland')
+ CSV_FIELDS = ['id', 'recorder', 'kind', 'start_utc', 'start_nz', 'end_utc',
+@@ -34,7 +35,7 @@
+             continue
+         found = False
+         for sub in day.iterdir():
+-            if sub.is_dir() and re.fullmatch(r'(?:xiao|ar4|xiaort)\d{8}', sub.name, re.I):
++            if sub.is_dir() and re.fullmatch(r'(?:xiao|ar4|xiaort|xiaov3)\d{8}', sub.name, re.I):
+                 found |= any(p.is_file() and p.suffix.lower() in ('.wav', '.bmp', '.txt', '.csv')
+                              for p in sub.iterdir())
+         if found:
+@@ -234,6 +235,22 @@
+                  duration_seconds=info['duration'],avianz=avianz_status(annotation),source=bmp.relative_to(root).as_posix(),
+                  clock_note='Receiver receipt UTC; BMP from original RT WAV',**human_review(annotation,root,ledger)))
+         except (ValueError,OSError,KeyError,TypeError) as e:warnings.append(side.name+': '+str(e))
++    from v3_sd_import import canonical_info
++    for path in sorted((root / day / ('XiaoV3' + day)).glob('*.wav')):
++        if path.with_suffix('.bmp').relative_to(root).as_posix() in excluded:
++            continue
++        try:
++            clip = canonical_info(path)
++            t = clip['utc_start']
++            side = path.with_suffix('.bmp.data')
++            rows.append(dict(id='V3:' + path.stem, recorder='XIAO V3', kind='Stream SD ' + clip['kind'],
++                start=t, end=t+clip['duration'], duration_seconds=clip['duration'],
++                source=path.relative_to(root).as_posix(), build='XIAO-STREAM-04', session=clip['boot'],
++                avianz=avianz_status(side),
++                clock_note='V3 same-boot ' + clip['time_source'] + ' anchor; estimated WAV start',
++                **human_review(side, root, ledger)))
++        except (ValueError, OSError, KeyError, TypeError) as e:
++            warnings.append(path.name + ': ' + str(e))
+     return rows, warnings
+ 
+ 
+@@ -336,7 +353,7 @@
+         acoustic_pairs.publish_night(root,acoustic_pairs.night(root,day,rows,{**cfg,**cfg.get('days',{}).get(day,{})}))
+         render(out / 'index.html', rows, meta)
+         hc = Counter(r.get('human_level') for r in rows if r.get('human_level'))
+-        index_rows.append(f'<li><a href="{day}/index.html">{day}</a>: {hc.get("confirmed", 0)} graded bat-present recordings, {hc.get("legacy", 0)} legacy verified LT recordings, {hc.get("possible", 0)} possible bat recordings, {len(rt)} RT triggers ({scored} RT-SCORE-1 bat-like); {positives} shadow MLP positives ({len(ml)} valid MLP results); {meta["avianz_candidate_recordings"]} AviaNZ-labelled candidate recordings (not human verification)</li>')
++        index_rows.append(f'<li><a href="{day}/index.html">{day}</a>: {hc.get("confirmed", 0)} graded bat-present recordings, {hc.get("legacy", 0)} legacy verified LT recordings, {hc.get("possible", 0)} possible bat recordings, {meta["counts"].get("XIAO V3", 0)} V3 clips; {len(rt)} RT triggers ({scored} RT-SCORE-1 bat-like); {positives} shadow MLP positives ({len(ml)} valid MLP results); {meta["avianz_candidate_recordings"]} AviaNZ-labelled candidate recordings (not human verification)</li>')
+     (dest / 'index.html').write_text('<!doctype html><meta charset="utf-8"><title>Daily timelines</title>'
+         '<style>body{font:16px system-ui;max-width:1000px;margin:35px auto;padding:15px}</style>'
+         '<h1>Daily recorder timelines</h1><p><a href="../Daily_Run_Reports/index.html">Daily Run status</a></p>'
+@@ -344,6 +361,7 @@
+         + ''.join(index_rows) + '</ul>', encoding='utf-8')
+     import acoustic_pairs
+     acoustic_pairs.index(root)
++    timeline_night_navigation.write(dest)
+     return {'days': len(days), 'rt_events': len(parsed['events']), 'warnings': parsed['warnings']}
+ 
+ 
+@@ -441,24 +459,24 @@
+                    + '</details>')
+     page = '''<!doctype html><meta charset="utf-8"><title>Recorder timeline DAY</title>
+ <style>body{font:15px system-ui;color:#173039;background:#f4f7f8;margin:25px}a{color:#086b80}table{border-collapse:collapse;width:100%;background:white}td,th{padding:9px;text-align:left;border-bottom:1px solid #d7e0e2}svg{background:white;width:100%;min-width:700px}button,select,input{padding:8px;margin:5px}.scroll{overflow-x:auto}.diag{background:#fff;padding:9px 14px;border:1px solid #d7e0e2;border-radius:6px;margin:8px 0 15px}.diag summary{cursor:pointer}.legend{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin:10px 0;font-size:13px}.legend label{cursor:pointer}.dot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:middle}.verified{background:#087e5c}.legacy{background:#0870a6;border-radius:2px}.possible{background:#b8831b;clip-path:polygon(50% 0,100% 100%,0 100%)}small{color:#485d65}</style>
+-<h1>Three-recorder timeline: DAY</h1><p><a href="../../Matched/Acoustic/DAY/index.html">Acoustic pair rankings and RT comparison</a></p><p><a href="../index.html">All nights</a> | <a href="../../Daily_Run_Reports/index.html">Daily Run status</a> | <a href="events.csv">Event CSV</a> | <a href="timeline.json">Timing metadata</a></p>
++<h1>Four-recorder timeline: DAY</h1><p><a href="../../Matched/Acoustic/DAY/index.html">Acoustic pair rankings and RT comparison</a></p><p><a href="../index.html">All nights</a> | <a href="../../Daily_Run_Reports/index.html">Daily Run status</a> | <a href="events.csv">Event CSV</a> | <a href="timeline.json">Timing metadata</a></p>
+ <p>SUMMARY</p><p>RTDETAIL</p><p><strong>AviaNZ-labelled candidates:</strong> MACHINESUMMARY. These are saved annotation labels, not independent human verification.</p><p>Report generated: GENERATED. Review states read: REVIEWSTATES.</p><p><strong>Human-review overlay:</strong> HUMANSUMMARY.</p>
+ <p>View uses WINDOW. Exact UTC boundaries and imported log cautions are in the metadata.</p>DIAGNOSTICS
+ <p>Time matches are candidates, not shared-call confirmations. AviaNZ candidate labels are machine outputs; human review markers are shown separately. SD WAVs are separate recordings from the RT microphone input.</p>
+ <div class="legend"><label><input id="rtshadow" type="checkbox" checked> RT below track: orange ticks = RT-SCORE-1 bat-like; blue circles = shadow MLP bat candidate</label><label><input type="checkbox" id="machine" checked> Hollow purple diamonds: AviaNZ candidates</label><span><i class="dot verified"></i> Human grade 4/5: bat present</span><span style="color:#000">Dotted black connectors: human-verified shared activity (SHAREDCOUNT)</span><span><i class="dot legacy"></i> Legacy verified Long-tailed bat</span><label><input type="checkbox" id="possible" checked><i class="dot possible"></i> Show grade 3 possible bats</label></div>
+-<div class="scroll"><svg id="chart" viewBox="0 0 1100 220" role="img" aria-label="Recorder event timeline with human-review markers"></svg></div>
++<div class="scroll"><svg id="chart" viewBox="0 0 1100 275" role="img" aria-label="Recorder event timeline with human-review markers"></svg></div>
+ <small>Dotted black connectors join only explicitly human-matched AR4/SD recordings whose media and current grade 4/5 reviews still validate; they do not imply an RT match. Short horizontal ends preserve differing recording starts. Markers indicate the <strong>start of a reviewed recording</strong>, not the exact moment of an echolocation call. Click a marker to open its original recording. Event bars are at least 3 pixels wide for visibility and are not call-duration estimates. Pale SD bars show logged listening spans; RT coverage is not inferred from absent events.</small>
+-<p><select id="rec"><option>All recorders</option><option>AR4</option><option>XIAO SD</option><option>XIAO RT</option></select><input id="search" placeholder="Search file or classification"><span id="count"></span></p>
++<p><select id="rec"><option>All recorders</option><option>AR4</option><option value="XIAO SD">V1: SD</option><option value="XIAO RT">V2: RT</option><option value="XIAO V3">V3: Stream</option></select><input id="search" placeholder="Search file or classification"><span id="count"></span></p>
+ <div class="scroll"><table><thead><tr><th>NZ start</th><th>Recorder</th><th>Kind</th><th>Human review</th><th>AviaNZ machine output</th><th>RT time coincidences ±1s</th><th>RT peak ratio</th><th>SD comparison audio (time only)</th><th>Original source</th></tr></thead><tbody>ROWS</tbody></table></div>
+ <script>
+ const events=DATA,coverage=COVERAGE,sharedPairs=SHAREDPAIRS,svg=document.getElementById('chart');
+ const ns='http://www.w3.org/2000/svg';function add(tag,attrs,text){let e=document.createElementNS(ns,tag);for(let k in attrs)e.setAttribute(k,attrs[k]);if(text)e.textContent=text;svg.appendChild(e);return e}
+-const lo=Math.min(WSTART,...events.map(x=>x.start)),hi=Math.max(WEND,...events.map(x=>x.end));const xx=t=>120+950*(t-lo)/Math.max(1,hi-lo),yy={'AR4':45,'XIAO SD':100,'XIAO RT':155},colors={'AR4':'#1d6d91','XIAO SD':'#a85620','XIAO RT':'#5b368f'};
++const lo=Math.min(WSTART,...events.map(x=>x.start)),hi=Math.max(WEND,...events.map(x=>x.end));const xx=t=>120+950*(t-lo)/Math.max(1,hi-lo),yy={'AR4':45,'XIAO SD':100,'XIAO RT':155,'XIAO V3':210},colors={'AR4':'#1d6d91','XIAO SD':'#a85620','XIAO RT':'#5b368f','XIAO V3':'#08756f'};
+ // Explicit human-reviewed pair links are painted FIRST, behind all tracks and markers.
+ // Preserve recording-start coordinates; short end caps bridge unequal file starts.
+ for(const p of sharedPairs){const xa=xx(p.a_start),xb=xx(p.b_start),x=(xa+xb)/2,ya=yy[p.a_recorder]-19,yb=yy[p.b_recorder]-19;
+ const q=add('path',{d:`M ${xa} ${ya} H ${x} V ${yb} H ${xb}`,fill:'none',stroke:'#000','stroke-width':1.5,'stroke-dasharray':'0 4','stroke-linecap':'round',opacity:1,'data-shared-pair':p.pair_id,'pointer-events':'none'});}
+-for(let r of Object.keys(yy)){add('text',{x:8,y:yy[r]+6},r);add('line',{x1:120,x2:1070,y1:yy[r],y2:yy[r],stroke:'#d7e0e2'})}
++for(let r of Object.keys(yy)){add('text',{x:8,y:yy[r]+6},({'XIAO SD':'V1: SD','XIAO RT':'V2: RT','XIAO V3':'V3: Stream'})[r]||r);add('line',{x1:120,x2:1070,y1:yy[r],y2:yy[r],stroke:'#d7e0e2'})}
+ for(let c of coverage)add('rect',{x:xx(c[0]),y:89,width:Math.max(1,xx(c[1])-xx(c[0])),height:22,fill:'#f4dfca'});
+ for(let e of events){let q=add('rect',{x:xx(e.start),y:yy[e.recorder]-8,width:Math.max(3,xx(e.end)-xx(e.start)),height:16,fill:colors[e.recorder]});let title=document.createElementNS(ns,'title');title.textContent=e.label;q.appendChild(title)}
+ for(const e of events){if(!e.rtmark)continue;const x=xx(e.start),y=yy[e.recorder]+(e.rtmark==='ml'?28:17);const a=add('a',{href:e.url,'data-rtshadow':'1'});let q=e.rtmark==='ml'?add('circle',{cx:x,cy:y,r:4,fill:'#1678ad'}):add('rect',{x:x-1,y:y-3,width:2,height:6,fill:'#bb5200'});a.appendChild(q);let tt=document.createElementNS(ns,'title');tt.textContent=e.label+' | '+e.detail;a.appendChild(tt);}
+@@ -477,7 +495,7 @@
+  let shape=document.createElementNS(ns,e.level==='possible'?'polygon':e.level==='legacy'?'rect':'circle');let attrs=e.level==='possible'?{points:(x)+','+(y-6)+' '+(x-6)+','+(y+5)+' '+(x+6)+','+(y+5),fill:'#b8831b'}:e.level==='legacy'?{x:x-4.5,y:y-4.5,width:9,height:9,fill:'#0870a6'}:{cx:x,cy:y,r:e.grade===5?6:5,fill:'#087e5c'};attrs.stroke='none';for(let [k,v] of Object.entries(attrs))shape.setAttribute(k,v);a.appendChild(shape);
+  let title=document.createElementNS(ns,'title');title.textContent=e.human+' | '+e.label+' | Recording start, NOT exact call time';a.appendChild(title)}
+ document.getElementById('possible').addEventListener('change',e=>{for(let a of document.querySelectorAll('[data-possible]'))a.style.display=e.target.checked?'':'none'});
+-for(let i=0;i<=8;i++){let t=lo+(hi-lo)*i/8;add('text',{x:xx(t),y:203,'text-anchor':'middle','font-size':12},new Date(t*1000).toLocaleTimeString('en-NZ',{timeZone:'Pacific/Auckland',hour:'2-digit',minute:'2-digit',hour12:false}))}
++for(let i=0;i<=8;i++){let t=lo+(hi-lo)*i/8;add('text',{x:xx(t),y:258,'text-anchor':'middle','font-size':12},new Date(t*1000).toLocaleTimeString('en-NZ',{timeZone:'Pacific/Auckland',hour:'2-digit',minute:'2-digit',hour12:false}))}
+ function filter(){let n=0;document.querySelectorAll('tbody tr').forEach(r=>{let ok=(rec.value==='All recorders'||r.dataset.recorder===rec.value)&&r.textContent.toLowerCase().includes(search.value.toLowerCase());r.hidden=!ok;if(ok)n++});document.getElementById('count').textContent=n+' rows'}const rec=document.getElementById('rec'),search=document.getElementById('search');rec.onchange=filter;search.oninput=filter;filter();
+ </script>'''
+     replacements = {'DAY': meta['day'], 'SUMMARY': html.escape(', '.join(f'{k}: {v}' for k, v in meta['counts'].items())
+@@ -495,4 +513,4 @@
+                     'WEND': str(datetime.fromisoformat(meta['window_end_utc']).timestamp())}
+     # Substitute each placeholder once in the template, never inside user data.
+     pattern = re.compile(r'\b(' + '|'.join(replacements) + r')\b')
+-    path.write_text(pattern.sub(lambda m: replacements[m[0]], page), encoding='utf-8')
++    path.write_text(pattern.sub(lambda m: replacements[m[0]], page) + '\n' + timeline_night_navigation.SCRIPT_TAG, encoding='utf-8')
+diff --git a/BatDailyTool/timeline_night_navigation.py b/BatDailyTool/timeline_night_navigation.py
+new file mode 100644
+--- /dev/null
++++ b/BatDailyTool/timeline_night_navigation.py
+@@ -0,0 +1,66 @@
++"""Persistent previous/next navigation for local-file recorder timelines."""
++import json
++import os
++import re
++import tempfile
++
++SCRIPT_TAG = '<script defer src="../night-navigation.js"></script>'
++SCRIPT = r"""
++(() => {
++  const nights = __NIGHTS__;
++  const parts = location.pathname.split('/').filter(Boolean);
++  const day = parts.at(-1) === 'index.html' ? parts.at(-2) : parts.at(-1);
++  const i = nights.indexOf(day);
++  const chart = document.getElementById('chart');
++  if (i < 0 || !chart || document.querySelector('.timeline-night-nav')) return;
++  const scroll = chart.closest('.scroll');
++  if (!scroll) return;
++  const style = document.createElement('style');
++  style.textContent = '.timeline-chart-row{display:flex;gap:10px;align-items:center}'
++    + '.timeline-chart-row>.scroll{flex:1;min-width:0}'
++    + '.timeline-night-nav{display:flex;gap:6px;flex:none}'
++    + '.timeline-night-nav>*{display:grid;place-items:center;width:38px;height:40px;'
++    + 'border:1px solid #b7c9d1;border-radius:6px;background:#fff;color:#183c50;'
++    + 'font-size:21px;text-decoration:none}'
++    + '.timeline-night-nav a:hover,.timeline-night-nav a:focus-visible{background:#e5f0f4}'
++    + '.timeline-night-nav span{opacity:.42}';
++  document.head.append(style);
++  const row = document.createElement('div');
++  row.className = 'timeline-chart-row';
++  const nav = document.createElement('nav');
++  nav.className = 'timeline-night-nav';
++  nav.setAttribute('aria-label','Recording night navigation');
++  [[nights[i-1],'\u2190','Previous night'],[nights[i+1],'\u2192','Next night']].forEach(([date, icon, label]) => {
++    const item = document.createElement(date ? 'a' : 'span');
++    item.textContent = icon;
++    const suffix = date ? ' ('+date.slice(0,4)+'-'+date.slice(4,6)+'-'+date.slice(6,8)+')' : '';
++    item.setAttribute('aria-label', label+suffix);
++    item.title = date ? label+suffix : 'No '+label.toLowerCase();
++    if (date) { item.href = '../'+date+'/index.html'; item.rel = label.startsWith('Previous')?'prev':'next'; }
++    else item.setAttribute('aria-disabled','true');
++    nav.append(item);
++  });
++  scroll.before(row);
++  row.append(scroll, nav);
++})();
++"""
++
++
++def javascript(dest):
++    days = sorted(p.parent.name for p in dest.glob("*/index.html")
++                  if p.is_file() and re.fullmatch(r"\d{8}", p.parent.name))
++    return SCRIPT.replace("__NIGHTS__", json.dumps(days))
++
++
++def write(dest):
++    path = dest / "night-navigation.js"
++    data = javascript(dest)
++    with tempfile.NamedTemporaryFile(dir=dest,prefix=".night-nav-",delete=False,
++                                     mode="w",encoding="utf-8") as f:
++        f.write(data)
++        temp = f.name
++    try:
++        os.replace(temp, path)
++    finally:
++        if os.path.exists(temp):
++            os.unlink(temp)
