@@ -41,7 +41,8 @@ def main():
         (mesh, "  queueMessage(from, TXT_TYPE_PLAIN, pkt, sender_timestamp, NULL, 0, text);",
          "  trapGatewayReceive(from.id.pub_key, text);\n"
          "  queueMessage(from, TXT_TYPE_PLAIN, pkt, sender_timestamp, NULL, 0, text);"),
-        (setup, "void setup() {", "void setup() {\n  trapGatewayBegin();"),
+        (setup, "  board.onBootComplete();",
+         "  board.onBootComplete();\n  trapGatewayBegin();"),
     ):
         original = path.read_bytes()
         nl = b"\r\n" if b"\r\n" in original else b"\n"
