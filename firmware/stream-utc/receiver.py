@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import socket
 import struct
 import threading
 import zlib
@@ -146,14 +147,63 @@ class Receiver(BaseHTTPRequestHandler):
             return self.reply(503, "transfer or storage failure")
 
 
+class StreamHTTPServer(ThreadingHTTPServer):
+    # Windows SO_REUSEADDR can allow two listeners to take each other's requests.
+    if os.name == "nt":
+        allow_reuse_address = False
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+
 def server(address, root, tokens):
     if not tokens or any(not isinstance(t,str) or not t.strip() for t in tokens):
         raise ValueError("receiver tokens required")
-    srv = ThreadingHTTPServer(address, Receiver)
+    srv = StreamHTTPServer(address, Receiver)
     srv.tokens = [t.encode() for t in tokens]
     srv.root = Path(root) / "Stream"
     srv.commit_lock = threading.Lock()
     return srv
+
+
+class CombinedReceiverBase(ThreadingHTTPServer):
+    """Keep the original SD/RT handler and host the Stream listener in its process."""
+    legacy_port = 8765
+    stream_port = 8769
+    stream_retry_seconds = 15
+    _stream_thread = None
+
+    def service_actions(self):
+        super().service_actions()
+        if self.server_port == self.legacy_port and self._stream_thread is None:
+            self._stream_stop = threading.Event()
+            self._stream_thread = threading.Thread(target=self._serve_stream,
+                                                   name="Stream receiver", daemon=True)
+            self._stream_thread.start()
+
+    def _serve_stream(self):
+        address = (self.server_address[0], self.stream_port)
+        reported_failure = False
+        while not self._stream_stop.is_set():
+            try:
+                with server(address, self.root, self.tokens) as stream:
+                    stream.timeout = 0.25
+                    print(f"Stream receiver ready on TCP {stream.server_port}. Archive: {stream.root}", flush=True)
+                    reported_failure = False
+                    while not self._stream_stop.is_set():
+                        stream.handle_request()
+            except OSError as exc:
+                if not reported_failure:
+                    print(f"Stream TCP {self.stream_port}: {exc}. Retrying in {self.stream_retry_seconds}s.", flush=True)
+                    reported_failure = True
+                self._stream_stop.wait(self.stream_retry_seconds)
+
+    def server_close(self):
+        if self._stream_thread is not None:
+            self._stream_stop.set()
+            self._stream_thread.join()
+        super().server_close()
 
 
 def settings(path):
