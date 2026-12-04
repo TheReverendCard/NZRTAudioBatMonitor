@@ -43,3 +43,21 @@ Run with the daily workflow's Python environment. The first command reads the ex
 python matched_pass_lengths.py BAT_ROOT Matched_Pass_Durations.csv
 python clip_storage_check.py --replay --card-copy PATH_TO_STREAM03
 ```
+
+## Same-recorder joins after intake, 5 December 2026
+
+The host utility `join_review_wavs.py` creates separate 192 kHz mono PCM review WAVs from canonical RT and V3 daily imports. It runs on the computer after import. Installation into the automatic daily or receiver task is pending. Originals, annotations and intake receipts remain the authoritative copies.
+
+On the 4 December NZDT timeline at 03:17:15, use the four-recording group with the AR4 track. RT events 5824 and 5828 share 11,520 identical samples at 192 kHz. Their two 2 s files yield 3.940 s of continuous audio. The V3 file covers 2.000 s. There is also a separate group displayed at the same second. Its earlier RT event 5822 did not pass the overlap test for extension into 5824.
+
+In the 04:24:28 group, AR4 holds 7.636 s. Using its start as zero, Xiao SD starts at 1.507 s, V3 at 4.441 s and RT at 4.453 s. The V3 capture already includes 48,128 pre-trigger samples (0.251 s). Holding that trigger time fixed would take about 4.69 s of pre-trigger history to reach the start of the AR4 file. The AR4 carries a human grade of 5. Shared-peak extraction returned no duration for this group. Recording edges can be measured independently of the first/last biological call.
+
+In the frozen 39-group timeline, 29 groups have an AR4 clip and an RT or V3 clip. Using the union of RT and V3 time coverage and summing disjoint intervals, all 29 have at least 250 ms covered by AR4 alone relative to RT/V3. In 14 the reverse also holds. This compares available recording windows in manually matched groups. It cannot measure missed passes across the whole night. Presence of an extra call requires acoustic review; automated *shared* peaks inherently miss calls recorded on only one device.
+
+The first run across all canonical RT/V3 files for the five night folders (20261130 to 20261204) produced 23 joined review WAVs, 19 RT and 4 V3, from 50 source clips. This search includes events outside the matched groups and includes ungraded audio. The longest verified reconstruction was 7.700 s across four RT files.
+
+```text
+python join_review_wavs.py BAT_ROOT REVIEW_OUTPUT 20261130 20261201 20261202 20261203 20261204
+```
+
+Keep REVIEW_OUTPUT separate from recorder intake and training scans. Staging writes a WAV plus a sources.json manifest and verifies that the complete PCM content of each original can be read back from its recorded sample offset before publishing the directory. The manifest preserves each original timestamp at its available precision, sequence, verification hash, sample offset and length. Each join requires one recorder session, ordered events, plausible timing, an unambiguous non-flat probe, and at least 20 ms of byte-identical overlapping PCM. Separate passes with a gap remain separate. An identical rerun verifies the existing derivative. If a later import extends a chain, the longer sequence has a new name; exclude superseded derivatives when presenting pass counts. Other recorders, unsupported source formats and uncertain joins can still be shown as separate aligned tracks. Use the originals for training and counting independent events.
