@@ -1,5 +1,9 @@
 # Bat Daily review-first update
 
+## 5 December 2026 dashboard update
+
+The [stitched acoustic timeline installer and notes](stitched_acoustic/README.md) add aligned recorder tracks and dated Acoustic Review launchers to the daily summary and verified activity pages.  Use the standalone installer on the monitoring PC to preserve later field updates to its installed runner.
+
 ## 3 December 2026: V2 recogniser evaluation
 
 The [GUARD-6 replay handoff](guard6_report_20261203/README.md) documents the installed report-only evaluation and initial Audible Check results. The old PASS-1 promotion report does not evaluate GUARD-6.

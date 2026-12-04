@@ -1,0 +1,218 @@
+<!doctype html><html lang="en-NZ"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stitched acoustic timeline</title><style>
+:root{color-scheme:light;--font-size-base:16px;--background:#fff;--foreground:#172a33;--muted-foreground:#435b66;--border:#ccd9de;--viz-series-1:#0c6b62;--viz-series-2:#295ea7;--viz-series-3:#8a5225;--viz-series-4:#704c94;--viz-series-5:#b32f3e}
+*{box-sizing:border-box}body{margin:0;background:#f1f5f5;color:var(--foreground);font:16px/1.45 "Segoe UI",system-ui,sans-serif}main{max-width:1240px;margin:24px auto;padding:28px 32px 32px;background:white;border:1px solid #d9e4e6;border-radius:11px}h2{margin:0;font-size:clamp(24px,4vw,36px);letter-spacing:-.025em}.viz-controls,.viz-row,.form-check{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.form-label{display:grid;gap:4px;color:#435b66}.btn,.form-select{font:inherit;color:var(--foreground);background:#fff;padding:6px 12px;border:1px solid #aabdc4;border-radius:5px}.btn,.clip,select{cursor:pointer}.btn:disabled{opacity:.45;cursor:default}.form-select{max-width:100%}input{accent-color:#0c6b62}.form-range{min-height:27px}.cursor-interaction:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid #084d8a}.text-small,.fine{font-size:14px}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.tabular-nums{font-variant-numeric:tabular-nums}.fine{color:var(--muted-foreground);margin:6px 0 16px}details{margin-top:1rem;color:#435b66}summary{cursor:pointer}#bat-pass-timeline .stitch-source{position:absolute;inset:0;overflow:hidden}#bat-pass-timeline .stitch-tile{position:absolute;top:3px;bottom:3px;background:var(--ink);mask-size:100% 100%;mask-repeat:no-repeat}#bat-pass-timeline .stitch-label{position:absolute;left:3px;top:2px;padding:0 4px;background:var(--background);color:var(--foreground);border-radius:2px}@media(max-width:650px){main{margin:0;padding:16px 10px;border:0;border-radius:0}.text-small{font-size:12px}}
+table{width:100%;border-collapse:collapse;font-size:.94rem}td,th{padding:.45rem;text-align:left;vertical-align:top;border-bottom:1px solid #dae3e6}#review{margin-top:2rem;overflow-x:auto}#review h2{font-size:1.4rem}a{color:#225c78}
+</style></head><body><main><p><a href="#review">Review by recording night</a></p><div id="bat-pass-timeline">
+  <div><h2>Stitched acoustic timeline</h2><p class="fine">Aligned spectrograms from __CLIP_COUNT__ recordings. Choose an observation or click a clip to inspect its source.</p></div>
+  <div class="viz-controls">
+    <label class="form-label">Observation · Auckland local time
+      <select class="form-select" data-group></select>
+    </label>
+    <div class="viz-row">
+      <button class="btn" type="button" data-prev aria-label="Previous observation">Previous</button>
+      <button class="btn" type="button" data-next aria-label="Next observation">Next</button>
+    </div>
+  </div>
+  <div class="timeline" data-board role="group" aria-label="Aligned recorder tracks">
+    <div class="row axis"><div class="track-name text-small">Elapsed (s)</div><div class="scale" data-scale></div></div>
+    <div data-tracks></div>
+    <div class="row"><div class="track-name">Matched<br>peaks</div><div class="peaks strip" data-peaks></div></div>
+    <div class="row"><div></div><label class="scrub"><span class="sr-only">Scrub through the observation</span><input class="form-range" data-range type="range" min="0" value="0" step="0.001"></label></div>
+  </div>
+  <div class="viz-row transport">
+    <button class="btn" type="button" data-play>Play timeline</button>
+    <output class="tabular-nums" data-time>0.00 s</output>
+    <label class="form-check"><input class="form-check-input" type="checkbox" data-limits><span class="form-check-label">V3 2 / 4 / 8 s guides</span></label>
+  </div>
+  <div class="metrics text-small" data-summary role="status"></div>
+  <div class="key text-small"><span class="hatch"></span> No matched clip coverage <span class="pulse-key"></span> Shared peak <span class="spectral-key"></span> 28–45 kHz (45 at top), scaled per clip</div>
+  <div class="detail text-small" data-detail aria-live="polite"></div>
+</div>
+<style>
+#bat-pass-timeline {display:grid;gap:calc(var(--font-size-base)*.8);min-width:0;}
+#bat-pass-timeline .viz-controls {align-items:end;}
+#bat-pass-timeline .form-label {max-width:100%;min-width:0;}
+#bat-pass-timeline .timeline {--label-width:78px;min-width:0;user-select:none;}
+#bat-pass-timeline .row {display:grid;grid-template-columns:var(--label-width) minmax(0,1fr);align-items:stretch;min-width:0;}
+#bat-pass-timeline .track-name {display:flex;align-items:center;gap:6px;color:var(--foreground);font-weight:500;}
+#bat-pass-timeline .scale {height:30px;position:relative;min-width:0;}
+#bat-pass-timeline .tick {position:absolute;bottom:4px;transform:translateX(-50%);color:var(--muted-foreground);font-variant-numeric:tabular-nums;}
+#bat-pass-timeline .strip {position:relative;border-top:1px solid var(--border);min-width:0;overflow:hidden;}
+#bat-pass-timeline .lanebg,#bat-pass-timeline .hatch {background:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--muted-foreground) 11%, transparent) 5px 6px);}
+#bat-pass-timeline .gridline {position:absolute;top:0;bottom:0;width:1px;background:var(--border);pointer-events:none;}
+#bat-pass-timeline .clip {position:absolute;overflow:hidden;height:44px;padding:0;border:none;border-radius:3px;text-align:left;background:color-mix(in srgb,var(--ink) 16%,var(--background));color:var(--foreground);}
+#bat-pass-timeline .clip[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--ink);}
+#bat-pass-timeline .clip:focus-visible {outline-offset:-2px;}
+#bat-pass-timeline .tile {position:absolute;inset:5px 1px 3px;background:var(--ink);pointer-events:none;mask-size:100% 100%;mask-repeat:no-repeat;}
+#bat-pass-timeline .clip-id {position:absolute;top:1px;left:3px;padding:0 3px;background:var(--background);border-radius:2px;color:var(--foreground);}
+#bat-pass-timeline .peaks {height:44px;}
+#bat-pass-timeline .pulse,#bat-pass-timeline .pulse-key {background:var(--foreground);width:2px;}
+#bat-pass-timeline .pulse {position:absolute;top:9px;height:13px;}
+#bat-pass-timeline .gap {position:absolute;top:21px;box-sizing:border-box;border-bottom:1px dashed var(--muted-foreground);text-align:center;white-space:nowrap;color:var(--foreground);}
+#bat-pass-timeline .playhead,#bat-pass-timeline .guide {position:absolute;pointer-events:none;top:0;bottom:0;}
+#bat-pass-timeline .playhead {width:2px;background:var(--viz-series-5);z-index:4;}
+#bat-pass-timeline .guide {border-left:1px dashed var(--foreground);z-index:3;}
+#bat-pass-timeline .guide-label {position:absolute;bottom:0;transform:translateX(-100%);background:var(--background);color:var(--foreground);padding:0 2px;}
+#bat-pass-timeline .scrub {display:flex;align-items:center;min-width:0;}
+#bat-pass-timeline .scrub input {width:100%;margin:0;}
+#bat-pass-timeline .key,#bat-pass-timeline .metrics {display:flex;gap:7px;align-items:center;flex-wrap:wrap;color:var(--muted-foreground);}
+#bat-pass-timeline .metrics {color:var(--foreground);}
+#bat-pass-timeline .hatch,#bat-pass-timeline .spectral-key {display:inline-block;width:18px;height:13px;}
+#bat-pass-timeline .spectral-key {background:linear-gradient(90deg,transparent,var(--viz-series-1));}
+#bat-pass-timeline .pulse-key {display:inline-block;height:13px;margin-left:5px;}
+#bat-pass-timeline .detail {overflow-wrap:anywhere;color:var(--muted-foreground);}
+#bat-pass-timeline .empty {position:absolute;top:13px;left:7px;color:var(--muted-foreground);}
+@media(max-width:460px){#bat-pass-timeline .timeline {--label-width:68px;}}
+</style>
+<script type="application/json" id="bat-pass-data">__GROUP_DATA__</script>
+<script>
+(()=>{
+  const root=document.getElementById('bat-pass-timeline');
+  const data=JSON.parse(document.getElementById('bat-pass-data').textContent);
+  if (!data.length) {
+    root.textContent='No accepted acoustic matches to display yet.';
+    return;
+  }
+  const el=k=>root.querySelector('[data-'+k+']');
+  const select=el('group'), tracks=el('tracks'), scale=el('scale'), peaks=el('peaks'), range=el('range');
+  const recs=['V3','RT','XiaoSD','AR4'], recName={V3:'V3',RT:'RT',XiaoSD:'Xiao SD',AR4:'AR4'};
+  const fmt=new Intl.DateTimeFormat('en-NZ',{timeZone:'Pacific/Auckland',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const biggest=Math.max(...data.map(g=>g.span||0)), longest=Math.max(...data.map(g=>g.run||0));
+  const requestedNight=new URLSearchParams(location.search).get('night') || data[data.length-1].day;
+  let index=Math.max(0, data.findIndex(g=>g.day===requestedNight)), t=0, playing=false, frame=0, clock=0, selected=null, cursors=[];
+  const group=()=>data[index], pct=(n,g=group())=>100*n/g.dur+'%', fixed=n=>Number(n).toFixed(2);
+  function make(tag,cls,txt){
+    const a=document.createElement(tag);
+    if(cls)a.className=cls;
+    if(txt!==undefined)a.textContent=txt;
+    return a;
+  }
+  for(let i=0;i<data.length;i++){
+    const g=data[i], o=make('option','',fmt.format(Date.parse(g.utc))+(g.span===biggest?' · longest span':g.run===longest?' · longest run':''));
+    o.value=i;select.append(o);
+  }
+  function halt(){playing=false;cancelAnimationFrame(frame);el('play').textContent='Play timeline';}
+  function seek(value){
+    t=Math.max(0,Math.min(value,group().dur));range.value=t;
+    range.setAttribute('aria-valuetext',fixed(t)+' seconds');
+    el('time').textContent=fixed(t)+' / '+fixed(group().dur)+' s';
+    cursors.forEach(a=>{a.style.left='min(calc(100% - 2px), '+pct(t)+')';});
+  }
+  function tick(now){
+    if(!playing)return;
+    seek((now-clock)/1000);
+    if(t>=group().dur)halt();else frame=requestAnimationFrame(tick);
+  }
+  function chooseClip(c){
+    selected=c;el('detail').textContent=recName[c.rec]+' · '+c.name+' · '+fixed(c.t)+' to '+fixed(c.t+c.d)+' s';
+    tracks.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.name===c.name)));
+  }
+  function draw(){
+    const g=group(), width=Math.max(100,scale.getBoundingClientRect().width);
+    select.value=index;
+    el('prev').disabled=index===0;el('next').disabled=index===data.length-1;
+    const ticks=[], target=g.dur/(width<360?3:6);
+    const mag=10**Math.floor(Math.log10(target)), step=([1,2,2.5,5,10].find(n=>n*mag>=target)||10)*mag;
+    for(let x=0;x<=g.dur+.000001;x+=step)ticks.push(x);
+    range.max=g.dur;
+    const firstV3=g.clips.find(c=>c.rec==='V3');
+    el('limits').disabled=!firstV3;
+    const guides=firstV3&&el('limits').checked?[2,4,8].map(v=>[v,v+firstV3.t]).filter(v=>v[1]<=g.dur):[];
+    scale.replaceChildren();tracks.replaceChildren();peaks.replaceChildren();cursors=[];
+    function layers(row,showGuideLabel){
+      for(const x of ticks){
+        if(x===0)continue;
+        const line=make('span','gridline');line.style.left=pct(x);row.append(line);
+      }
+      for(const [v,x] of guides){
+        const line=make('span','guide');line.style.left=pct(x);
+        if(showGuideLabel)line.append(make('span','guide-label text-small',v+' s'));
+        row.append(line);
+      }
+      const head=make('span','playhead');row.append(head);cursors.push(head);
+    }
+    ticks.forEach(x=>{
+      const a=make('span','tick text-small',+x.toFixed(2));a.style.left=pct(x);
+      if(x===0)a.style.transform='none';else if((g.dur-x)*width/g.dur<14)a.style.transform='translateX(-100%)';
+      scale.append(a);
+    });
+
+    const stitched=make('div','row'), sl=make('div','track-name','Stitched'), sc=make('div','strip lanebg');
+    stitched.append(sl,sc);tracks.append(stitched);sc.style.height='50px';layers(sc,false);
+    for(const [a,b,ci] of g.pieces){
+      const c=g.clips[ci],rec=c.rec,d=b-a;
+      const part=make('button','clip');part.type='button';part.dataset.name=c.name;
+      part.setAttribute('aria-label','Stitched '+recName[rec]+', '+fixed(a)+' to '+fixed(b)+' seconds');
+      part.setAttribute('aria-pressed',String(c===selected));
+      part.style.cssText='top:3px;left:'+pct(a)+';width:'+pct(d)+';--ink:var(--viz-series-'+(recs.indexOf(rec)+1)+')';
+      const holder=make('span','stitch-source'), img=make('span','stitch-tile');
+      img.style.left=100*(c.t-a)/d+'%';img.style.width=100*c.d/d+'%';
+      img.style.maskImage='url("data:image/png;base64,'+c.img+'")';img.style.webkitMaskImage=img.style.maskImage;
+      holder.append(img);part.append(holder);
+      if(width*d/g.dur>56)part.append(make('span','stitch-label text-small',recName[rec]));
+      part.addEventListener('click',ev=>{halt();chooseClip(c);if(ev.detail){const r=sc.getBoundingClientRect();seek((ev.clientX-r.left)*g.dur/r.width);}else seek(a);});
+      sc.append(part);
+    }
+    recs.forEach((rec,ri)=>{
+      const row=make('div','row'), label=make('div','track-name',recName[rec]),lane=make('div','strip lanebg');
+      row.append(label,lane);tracks.append(row);layers(lane,rec==='V3');
+      const list=g.clips.filter(c=>c.rec===rec), ends=[];
+      list.forEach((c,j)=>{
+        let slot=ends.findIndex(e=>e<=c.t+.00001);
+        if(slot===-1)slot=ends.length;ends[slot]=c.t+c.d;
+        const b=make('button','clip cursor-interaction');b.type='button';b.dataset.name=c.name;
+        b.setAttribute('aria-pressed',String(c===selected));b.setAttribute('aria-label',recName[rec]+' '+c.name+', '+fixed(c.t)+' to '+fixed(c.t+c.d)+' seconds');
+        b.style.left=pct(c.t);b.style.width=pct(c.d);b.style.top=3+48*slot+'px';
+        b.style.setProperty('--ink','var(--viz-series-'+(ri+1)+')');
+        const img=make('span','tile');
+        const mask='url("data:image/png;base64,'+c.img+'")';
+        img.style.maskImage=mask;img.style.webkitMaskImage=mask;b.append(img);
+        if(list.length>1 && width*c.d/g.dur>35)b.append(make('span','clip-id text-small',String(j+1)));
+        b.addEventListener('click',ev=>{
+          halt();chooseClip(c);
+          if(ev.detail){const rect=lane.getBoundingClientRect();seek((ev.clientX-rect.left)*g.dur/rect.width);}else seek(c.t);
+        });lane.append(b);
+      });
+      lane.style.height=(Math.max(1,ends.length)*48+2)+'px';
+    });
+    layers(peaks,false);
+    const details=[];
+    if(g.dots.length){
+      for(let i=0;i<g.dots.length;i++){
+        const x=g.dots[i], mark=make('span','pulse');mark.style.left=pct(x);peaks.append(mark);
+        const gap=i?x-g.dots[i-1]:0;
+        if(gap>1){
+          const seg=make('span','gap text-small',gap*width/g.dur>76?fixed(gap)+' s gap':'');
+          seg.style.left=pct(g.dots[i-1]);seg.style.width=pct(gap);peaks.append(seg);
+        }
+      }
+      details.push(fixed(g.span)+' s between first and last shared peak',fixed(g.run)+' s longest run (≤1 s gaps)');
+    }else{
+      peaks.append(make('span','empty text-small','Insufficient shared peaks'));
+    }
+    el('summary').textContent='Observation '+(index+1)+' of '+data.length+' · '+g.clips.length+' clips'+(details.length?' · '+details.join(' · '):'');
+    if(!selected)el('detail').textContent='Select a clip to see its filename and times.';
+    seek(t);
+  }
+  function change(n){halt();index=n;t=0;selected=null;draw();}
+  el('prev').addEventListener('click',()=>change(index-1));
+  el('next').addEventListener('click',()=>change(index+1));
+  select.addEventListener('change',()=>change(Number(select.value)));
+  el('limits').addEventListener('change',draw);
+  range.addEventListener('input',()=>{halt();seek(Number(range.value));});
+  el('board').addEventListener('click',ev=>{
+    if(ev.target.closest('button,input,label'))return;
+    const lane=ev.target.closest('.strip,.scale');if(!lane)return;
+    const r=lane.getBoundingClientRect();halt();seek((ev.clientX-r.left)*group().dur/r.width);
+  });
+  el('play').addEventListener('click',()=>{
+    if(playing){halt();return;}
+    if(t>=group().dur-.001)seek(0);
+    playing=true;el('play').textContent='Pause';clock=performance.now()-1000*t;frame=requestAnimationFrame(tick);
+  });
+  draw();
+  let lastWidth=scale.clientWidth;
+  new ResizeObserver(()=>{const w=scale.clientWidth;if(w!==lastWidth){lastWidth=w;draw();}}).observe(scale);
+})();
+</script>
+<details><summary>How the tracks were stitched</summary><p>Zero is the start of the earliest matched clip in each group. The upper track uses the available source in this order: V3, RT, Xiao SD, AR4. Each source keeps its measured timing. The four tracks below retain all overlaps. Spectrogram contrast is scaled for each clip, so strengths cannot be compared across recorders.</p><p>Shared peaks come from accepted pairs with at least three timing coincidences within 20 ms. A gap between those marks can contain faint calls or audio from a single recorder. Playback moves the visual playhead at real time. The optional guides are measured from the first V3 clip start.</p></details><noscript>Enable JavaScript to inspect the aligned recordings.</noscript>__REVIEW_QUEUE__</main></body></html>
