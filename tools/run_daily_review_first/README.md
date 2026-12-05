@@ -2,7 +2,7 @@
 
 ## 5 December 2026 dashboard update
 
-The [stitched acoustic timeline installer and notes](stitched_acoustic/README.md) add aligned recorder tracks and dated Acoustic Review launchers to the daily summary and verified activity pages.  Use the standalone installer on the monitoring PC to preserve later field updates to its installed runner.
+The [stitched acoustic timeline installer and notes](stitched_acoustic/README.md) add aligned recorder tracks and dated Acoustic Review commands to the daily summary and verified activity pages.  Select **Copy review command** beside the night, press **Win + R**, paste, and press **Enter**.  Use the standalone installer on the monitoring PC to preserve later field updates to its installed runner.
 
 ## 3 December 2026: V2 recogniser evaluation
 

@@ -1,5 +1,6 @@
 """Regression for the daily entry point, review states, validated clips and cache invalidation."""
 import json
+from html import unescape
 from pathlib import Path
 import re
 import subprocess
@@ -77,8 +78,8 @@ rt=SimpleNamespace(compute=extended)
         self.assertIn("4 nights rebuilt",run())
         output = r/"Stitched_Acoustic"
         page = (output/"index.html").read_text(encoding="utf-8")
-        self.assertIn("Continue Acoustic Review for 03 Dec",page)
-        self.assertIn("Run Acoustic Review for 02 Dec",page)
+        self.assertIn("Resume review for 03 Dec",page)
+        self.assertIn("Start review for 02 Dec",page)
         self.assertIn("All 2 candidate pairs reviewed (1 marked unsure)",page)
         self.assertIn("No candidate pairs found",page)
         data = json.loads(re.search(r'id="bat-pass-data">(.*?)</script>',page).group(1))
@@ -90,13 +91,16 @@ rt=SimpleNamespace(compute=extended)
             self.assertIn("Original report",text)
             for href in re.findall(r'href="([^"]+)"', text):
                 self.assertTrue((p.parent / href.split("#")[0]).exists(),href)
-        launch = (output/"launch"/f"review-{day}.cmd").read_text()
-        self.assertIn(f'"{launcher.resolve()}" --day {day}',launch)
-        self.assertFalse((output/"launch/review-20261201.cmd").exists())
+        for p in (output/"index.html", r/"index.html", r/"Verified_Bat_Activity/index.html"):
+            text = p.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r'href="[^"]*\.cmd"')
+            commands = [unescape(x) for x in re.findall(r'<input [^>]*readonly[^>]*value="([^"]*)"', text)]
+            self.assertEqual(commands, [f'"{launcher.resolve()}" --day {d}' for d in (day, "20261202")])
+            self.assertIn("Win + R", text)
         self.assertIn("0 nights rebuilt",run())
         (root/day/"pairs.json").write_text(json.dumps([rejected]))
         self.assertIn("1 nights rebuilt",run())
-        self.assertNotIn("Continue Acoustic Review for 03 Dec",(r/"index.html").read_text())
+        self.assertNotIn("Resume review for 03 Dec",(r/"index.html").read_text())
         page = (output/"index.html").read_text(encoding="utf-8")
         self.assertIn('id="bat-pass-data">[]</script>',page)
         self.assertEqual((r/"index.html").read_text().count("stitched-acoustic:start"),1)

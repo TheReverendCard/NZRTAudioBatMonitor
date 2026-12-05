@@ -156,15 +156,46 @@ def short_date(day):
     return datetime.strptime(day, "%Y%m%d").strftime("%d %b %Y")
 
 
-def review_action(night, prefix=""):
+REVIEW_HELP = '<p>Copy the command for your night.  Press <kbd>Win + R</kbd>, paste, then press <kbd>Enter</kbd>.</p>'
+REVIEW_SCRIPT = """<script>
+document.currentScript.previousElementSibling.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-copy-review]');
+    if (!button) return;
+    const action = button.closest('[data-review-action]');
+    const field = action.querySelector('input');
+    const status = action.querySelector('[role="status"]');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+            await navigator.clipboard.writeText(field.value);
+            status.textContent = 'Command copied.';
+            return;
+        } catch {
+            // A local file can be denied clipboard access.
+        }
+    }
+    action.querySelector('details').open = true;
+    field.focus();
+    field.select();
+    status.textContent = 'Press Ctrl + C to copy the selected command.';
+});
+</script>"""
+
+
+def review_action(night, launcher):
     day = night["day"]
     if not night["pending"]:
         return ""
-    action = "Run Acoustic Review" if night["pending"] == night["total"] else "Continue Acoustic Review"
-    return f'<a href="{prefix}launch/review-{day}.cmd">{action} for {short_date(day)}</a>'
+    action = "Start review" if night["pending"] == night["total"] else "Resume review"
+    date = short_date(day)
+    command = escape(f'"{launcher}" --day {day}', quote=True)
+    return (f'<div data-review-action>{action} for {date} '
+            f'<button type="button" data-copy-review aria-label="Copy review command for {date}">Copy review command</button> '
+            '<span role="status"></span><details><summary>Show command</summary>'
+            f'<input type="text" readonly aria-label="Review command for {date}" value="{command}" '
+            'style="width:100%;max-width:72ch"></details></div>')
 
 
-def review_queue(nights):
+def review_queue(nights, launcher):
     rows = []
     for n in nights:
         day = n["day"]
@@ -184,25 +215,25 @@ def review_queue(nights):
         if n["issues"]:
             issues = "<details><summary>Source notes</summary><ul>" + "".join(
                 f"<li>{escape(x)}</li>" for x in n["issues"]) + "</ul></details>"
-        rows.append(f"<tr><th>{short_date(day)}</th><td>{status}{issues}</td><td>{view}</td><td>{review_action(n)}</td></tr>")
+        rows.append(f"<tr><th>{short_date(day)}</th><td>{status}{issues}</td><td>{view}</td><td>{review_action(n, launcher)}</td></tr>")
     return ('<section id="review"><h2>Acoustic review by recording night</h2>'
             '<p>Candidate pairs use the acoustic reviewer’s clock and grading rules.  '
-            'Only accepted alignments enter the timeline.  After saving a review, the next daily run updates this page.  '
-            'If your browser downloads a review launcher, open it to start the selected night.</p>'
-            '<table><thead><tr><th>Night starting</th><th>Review status</th><th>Timeline</th><th>Review</th></tr></thead><tbody>'
-            + "".join(rows) + '</tbody></table></section>')
+            'Only accepted alignments enter the timeline.  After saving a review, the next daily run updates this page.</p>'
+            + (REVIEW_HELP if any(n["pending"] for n in nights) else "")
+            + '<table><thead><tr><th>Night starting</th><th>Review status</th><th>Timeline</th><th>Review</th></tr></thead><tbody>'
+            + "".join(rows) + '</tbody></table></section>' + REVIEW_SCRIPT)
 
 
-def dashboard(path, output, nights):
+def dashboard(path, output, nights, launcher):
     if not path.is_file():
         return
     prefix = Path(os.path.relpath(output, path.parent)).as_posix() + "/"
     pending = [n for n in nights if n["pending"]]
-    links = [review_action(n, prefix) for n in pending[:3]]
+    actions = "".join(review_action(n, launcher) for n in pending[:3])
     block = (BEGIN + '<nav aria-label="Acoustic timelines" style="margin:1em 0;padding:.75em;border:1px solid #aaa">'
              + f'<strong><a href="{prefix}index.html">Stitched acoustic timeline</a></strong>'
-             + (f' &nbsp; {len(pending)} night(s) with candidate pairs awaiting review<br>' + ' &nbsp; | &nbsp; '.join(links) if links else "")
-             + f' &nbsp; <a href="{prefix}index.html#review">Review all nights</a></nav>' + END)
+             + (f' &nbsp; {len(pending)} night(s) with candidate pairs awaiting review' + REVIEW_HELP + actions if actions else "")
+             + f' &nbsp; <a href="{prefix}index.html#review">Review all nights</a></nav>' + REVIEW_SCRIPT + END)
     original = path.read_bytes().decode("utf-8")
     if BEGIN in original and END in original:
         result = re.sub(re.escape(BEGIN)+".*?"+re.escape(END), lambda _: block, original, count=1, flags=re.S)
@@ -252,20 +283,15 @@ def refresh(root, reports=None, days=None):
         except Exception as exc:
             print(f"  Acoustic timeline: {day} could not be checked: {exc}", flush=True)
             night = dict(day=day, total=0, pending=0, unsure=0, groups=[], issues=[str(exc)], failed=True)
-        if night["pending"]:
-            command = str(launcher).replace("%", "%%")
-            # Direct quoted invocation is a batch tail call (no second cmd expansion).
-            publish(output / "launch" / f"review-{day}.cmd",
-                    f'@echo off\r\nsetlocal DisableDelayedExpansion\r\n"{command}" --day {day}\r\n')
         nights.append(night)
     groups = sorted((g for n in nights for g in n["groups"]), key=lambda g: g["utc"])
     template = (HERE / "stitched_view.html").read_text("utf-8")
-    page = template.replace("__REVIEW_QUEUE__", review_queue(nights)).replace(
+    page = template.replace("__REVIEW_QUEUE__", review_queue(nights, launcher)).replace(
         "__CLIP_COUNT__", str(sum(len(g["clips"]) for g in groups))).replace(
         "__GROUP_DATA__", dump(groups).replace("<", "\\u003c"))
     publish(output / "index.html", page)
     for path in (reports / "index.html", reports / "Verified_Bat_Activity" / "index.html"):
-        dashboard(path, output, nights)
+        dashboard(path, output, nights, launcher)
     print(f"Stitched acoustic timeline: {len(groups)} observations, "
           f"{sum(n['pending'] > 0 for n in nights)} nights awaiting review, {rebuilt} nights rebuilt.")
 
