@@ -76,6 +76,8 @@ Use GitHub issues for actionable work and these documents for durable decisions.
 
 The SPH0641LU4H-1 breakout used for the ESP32 prototype is based on the open-source [meerstern/SPH0641LU](https://github.com/meerstern/SPH0641LU) KiCad design.  The upstream project identifies the board design as MIT licensed.  Credit for that breakout design remains with meerstern and its contributors.
 
+_If you’d like to support my work: [Patreon](https://www.patreon.com/cw/u96425721) · [Buy Me a Coffee](https://buymeacoffee.com/jessecard)._
+
 ## Licence
 
 See the [GNU General Public License v3.0](LICENSE).  Third-party hardware designs, code, model weights and datasets may have separate terms that must be checked before incorporation.
