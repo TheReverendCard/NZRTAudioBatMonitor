@@ -2,7 +2,9 @@
 
 17 December 2026 · Offline comparison for the [bat-presence project](BAT_PRESENCE_MODEL_LIFECYCLE.md)
 
-**Use HybridBoth as the next candidate for bat-presence review. Keep HybridLT as a local long-tail comparator.** On the five local test nights, both hybrids found all 43 bat clips in their first 44 review slots. On DOC, HybridBoth found the most long-tailed bats at the same review workload and flagged many more short tails. These models score recorded BMPs. The experiment does not measure missed captures, demonstrate real-time WAV performance or authorise deployment.
+**17 December follow-up.** On the same development recordings, [attention and rotating reviews](#attention-and-review-order) retrieved 912 of 916 long-tail references in 2,601 reviews. [Cross-file context](#faint-calls-cross-file-context-and-pulse-proposals) raised that to 914. The earlier CNN results below remain the baseline.
+
+**Earlier CNN comparison.** HybridBoth was the candidate for bat-presence review, with HybridLT as the local long-tail comparator. On the five local test nights, both hybrids found all 43 bat clips in their first 44 review slots. On DOC, HybridBoth found the most long-tailed bats at the same review workload and flagged many more short tails. These models score recorded BMPs. The experiment does not measure missed captures, demonstrate real-time WAV performance or authorise deployment.
 
 ## What was compared
 
@@ -89,6 +91,57 @@ Ordered tensor SHA-256 values for identifying the saved checkpoints follow. The 
 | Local | `60dc54246edd8e28ae43495b9d4026a227a0f037734e8cbe880ec5652acbf57f` |
 | HybridLT | `a7c35428064aa72ea904876760b729d05ca74c0ebc8d35c5237b94476b494512` |
 | HybridBoth | `659380bf2e7b16d3d7d83f8959ebf9ea28d42331cf62e82bcf8c40b41669317b` |
+
+## Attention and review order
+
+The subsequent offline comparison used the same test panels. A matched CNN, a CNN with temporal attention and finer versions of both trained on 85,745 recordings, including 334 additional reviewer-graded DOC long tails. The scores represent bat presence. Species counts below use the original DOC labels.
+
+| Model | Local at 44 | LT at 1,509 | LT at 2,601 | Mixed at 1,827 | Mixed at 2,323 |
+|---|---:|---:|---:|---:|---:|
+| Earlier HybridBoth | 43 | 865 | 892 | 1,183 | 1,213 |
+| Matched CNN | 43 | 865 | 890 | 1,178 | 1,207 |
+| Finer CNN | 42 | 830 | 888 | 1,096 | 1,165 |
+| CNN with attention | 43 | 886 | 899 | 1,191 | 1,232 |
+| Finer CNN with attention | 41 | 829 | 868 | 1,016 | 1,084 |
+
+At 1,509 LT reviews, attention recovered 28 previous misses and lost seven previous detections. A targeted recheck of the 51 earlier misses graded 19 probable, 28 uncertain and four probably non-bat. None was graded clear. These grades remain separate from the test answers. At 1,827 mixed reviews, attention retrieved 304 short tails versus 318 for the earlier model.
+
+Keeping the first 1,509 attention scores in order and then taking one remaining clip per recorder-night each round raised LT retrieval from 899 to 912 of 916 at 2,601 slots. It gained 14 references and displaced one, covering 183 of 183 positive recorder-nights. At 2,323 mixed slots, rotating after 1,827 increased retrieval from 1,232 to 1,250 of 1,314 and covered 195 of 196 positive recorder-nights. This exploratory ordering needs multiple nights. It cannot improve a one-night queue.
+
+## Faint calls, cross-file context and pulse proposals
+
+These comparisons kept the same local and DOC test panels and used a single training seed. Further training adapted the saved attention model on 11,604 local and 6,434 DOC training clips, including the 334 reviewed positives. Matched arms added lower-contrast and partial calls against real training backgrounds, then extra weight on 275 difficult human-graded non-bats. The grades did not identify particular noise sources. Uncertain grades supplied no new training targets.
+
+A second transformer used model scores and time gaps for up to two files on each side within 30 seconds of a file start on the same recorder-night. The 6,020 isolated DOC test clips retained their individual scores. The context trials on the further-training control and the faint-only arm were added after inspecting the initial results. Pulse scoring used a smaller network trained from scratch on the adaptation subset using clip-level labels. The time locations are unverified suggestions.
+
+All cells count retrieved reference recordings. The first-pass lengths for rotation are unchanged.
+
+| Scoring method | Local at 44 | LT at 1,509 | LT at 2,601 | LT at 2,601 rotated | Mixed at 1,827 | Mixed at 2,323 | Mixed at 2,323 rotated |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original attention | 43 | 886 | 899 | 912 | 1,191 | 1,232 | 1,250 |
+| Further training only | 43 | 890 | 907 | 912 | 1,234 | 1,282 | 1,283 |
+| Faint and partial calls | 42 | 868 | 903 | 909 | 1,173 | 1,229 | 1,246 |
+| Faint calls and hard negatives | 42 | 868 | 903 | 910 | 1,169 | 1,231 | 1,244 |
+| Original attention with context | 43 | 897 | 904 | 914 | 1,215 | 1,246 | 1,268 |
+| Further training with context | 43 | 892 | 907 | 913 | 1,239 | 1,284 | 1,288 |
+| Faint calls with context | 42 | 890 | 905 | 913 | 1,213 | 1,263 | 1,275 |
+| Faint calls, hard negatives and context | 42 | 890 | 905 | 913 | 1,213 | 1,262 | 1,275 |
+| Local pulse candidates | 40 | 463 | 635 | 725 | 558 | 662 | 713 |
+| Pulse sequences | 42 | 565 | 690 | 779 | 624 | 686 | 761 |
+| Original attention and pulse average | 43 | 796 | 898 | 894 | 994 | 1,155 | 1,096 |
+| Augmented context and pulse average | 42 | 807 | 905 | 892 | 1,020 | 1,191 | 1,128 |
+
+The strongest long-tail result at 2,601 reviews was **914 of 916** using original attention with cross-file context and rotation. It covered every positive recorder-night (183 of 183) and all 72 nights with a single LT reference. The reviewer had graded one of the remaining clips probable and one probably non-bat. At 1,509 reviews, context improved the original model from 886 to 897.
+
+For both species, further training with context and rotation yielded **1,288 of 1,314** at 2,323 reviews (906 LT, 382 ST). Further training alone already reached 1,283 with rotation. At 44 local reviews, both leading approaches captured 43 of 43.
+
+The review cutoff matters. At the threshold chosen for 98% LT recall on validation, further training with context retrieved 909 LT with 2,713 non-bat alerts on the development test, versus 908 and 3,365 for original attention. At the 99% target the same comparison favoured original attention with 913 and 5,186 versus 911 and 5,515. These are score thresholds applied without rotation.
+
+The faint-call arm retrieved 98 of 112 simulated mixtures at 30% foreground contrast in a 112-slot queue, versus 79 for matched further training. The mixtures reused 14 held-out clear local calls with eight background draws each. On original DOC clips the faint-call arm fell from the control's 890 LT to 868 at 1,509 reviews. Adding difficult negatives gave the same count. This simulation did not establish a field improvement.
+
+Pulse sequence scoring helped relative to the local pulse head, from 463 to 565 LT at 1,509 reviews. Neither matched the existing classifier, and averaging pulse scores into the classifier hurt retrieval at that workload. Pulse times have no independent manual reference.
+
+The same development panels were examined repeatedly. Counts measure agreement with recording labels, including uncertain cases. Differences of a few recordings need confirmation on fresh, fully graded nights. No operational recogniser or firmware changed.
 
 ## Suggested next experiments
 
