@@ -22,3 +22,6 @@ Local standalone sketch/package: V3-Resilient-Next/V3MeshRX and V3-Resilience-01
 
 ### Final package revision
 Audio rescue, event-only replay and ordinary delivery use independent HTTP failure timers, so an audio rejection cannot impose a five-minute delay on an otherwise deliverable event-only request. Host regression re-run passed after this change. The updated ZIP SHA-256 is `a5d2f33a04dc76fc3e46b954589b76b0c274862dbfc27c739e9007097b0a497e`.
+
+### Arduino IDE compilation fix
+The user reported `mbedtls/sha256.h: No such file or directory` with the ESP32 Arduino 4.0.0 core. The candidate now uses that installed core's public `SHA2Builder.h` / `SHA256Builder` (`begin`, `add`, `calculate`, `getBytes`); output is still the same SHA-256 of the exact health snapshot body. No detector or receiver schema change. The sketch is patched in place; full Verify remains outstanding. Updated ZIP SHA-256: `836f7a5da0e4f38576af53d9d2d79c4734618a047e8eb2088750bbb09130f736`.
