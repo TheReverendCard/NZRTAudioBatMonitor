@@ -1,0 +1,9 @@
+# V3 RX01 next-build bench
+
+No recorder was flashed and the running receiver was not modified.
+
+- Normal Arduino setting: **USB-OTG (TinyUSB), CDC On Boot Enabled**. The existing mic/serial profile stays the same. WAV delivery defaults to near-event in both build profiles, with the ordinary morning fallback still enabled. Near-event sends a newly finalized full-pass WAV from the SD outbox, not partial audio and not a continuous feed. The existing stream-wav.on opt-in still governs WAV delivery.
+- To bench USB recovery, use **USB-OTG (TinyUSB), CDC On Boot Disabled**. It still boots as the 192 kHz microphone with both serial functions. On the management console send `sd export` with a newline. V3 refuses if storage or MeshCore is busy, waits for current writers, and software-restarts into a one-shot, read-only USB drive profile. Eject to restart back into normal mic mode; disconnect/timeout also exits when detected. A physical power cycle brings back normal mic mode. Only use a trusted host and a spare SD: whole-card read access includes any Wi-Fi configuration saved to the card.
+- The paired receiver code and timing setter are in `receiver-candidate`. They are bench-only, not copied over the installed receiver. The setter records the desired mode; check the receiver's applied receipt before assuming a sleeping V3 changed. The normal sequence is finalize to SD, attempt upload, validate receiver acknowledgement, and retain/retry unsent audio in the morning.
+
+Bench before field use. Check Windows and phone USB enumeration, compare dropped samples and SD recording continuity, and confirm known file checksums before and after a read-only export. Check rejected write requests, no-card, interrupted transfers, and normal boot after eject. Test both upload modes on the bench receiver, switching mode across a reboot and simulating Wi-Fi failure. A successful compile does not qualify either feature on a live board.
