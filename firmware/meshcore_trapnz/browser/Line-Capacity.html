@@ -28,7 +28,7 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 .cards div{padding:14px;border-radius:9px;background:#f2f6f3;min-width:0}
 .cards div:first-child,.cards div:nth-child(2){background:var(--mint)}
 b{font-size:clamp(1.07rem,2.2vw,1.65rem);font-weight:670;letter-spacing:-.02em;display:block;overflow-wrap:anywhere;color:var(--fir)}
-#status,#error:not(:empty){background:#fff4d8;color:#694316;border-radius:8px;padding:13px 15px;margin-bottom:20px;font-size:.91rem;white-space:pre-line}
+#status,.warn,#error:not(:empty){background:#fff4d8;color:#694316;border-radius:8px;padding:13px 15px;margin-bottom:20px;font-size:.91rem;white-space:pre-line}
 table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}
 th,td{text-align:right;padding:9px 6px;vertical-align:top;border-bottom:1px solid var(--line)}
 th{font-weight:570;color:#405a52;font-size:.83rem}th:first-child,td:first-child{text-align:left}
@@ -62,6 +62,20 @@ th{font-weight:570;color:#405a52;font-size:.83rem}th:first-child,td:first-child{
 <div><label for="cost">Total airtime per report (ms)</label><input type="number" id="cost" min="0.001" step="any" value="254.464" required></div>
 <p>Storage sizes are examples.  The airtime default is a direct 54-byte packet.  Include retries, relays and replies in the time if known.</p>
 <hr>
+<h2>Healthy check-ins</h2>
+<div><label for="runs">Heartbeat groups per device</label><input type="number" id="runs" min="1" step="1" value="2" required></div>
+<div><label for="summary">Bytes per healthy span</label><input type="number" id="summary" min="1" step="1" value="48" required></div>
+<p>Use 1 for an unbroken series.  Allow another group for each interruption.  Count every alarm and exceptional reading in extra events above.</p>
+<hr>
+<h2>Remote line</h2>
+<div><label for="group">Traps sharing one window</label><input type="number" id="group" min="1" step="1" value="20" required></div>
+<div><label for="overlap">Common listening time (s)</label><input type="number" id="overlap" min="0" step="1" value="600" required></div>
+<div><label for="guard">Clock guard at each end (s)</label><input type="number" id="guard" min="0" step="1" value="30" required></div>
+<div><label for="reserve">Alarm and recovery reserve (s)</label><input type="number" id="reserve" min="0" step="1" value="140" required></div>
+<div><label for="slot">Full attempt slot (s)</label><input type="number" id="slot" min="1" step="1" value="20" required></div>
+<div><label for="awake">Trap awake limit per slot (s)</label><input type="number" id="awake" min="1" step="1" value="20" required></div>
+<p>Enter the time when all required relays and the receiver are listening together.  Include startup, forwarding, any reply and retry allowance in each slot.</p>
+<hr>
 <h2>Optional measurements</h2>
 <div><label for="budget">Usable storage (KiB)</label><input type="number" id="budget" min="0" step="1" placeholder="Unknown"></div>
 <div><label for="rate">Confirmed uploads per minute</label><input type="number" id="rate" min="0" step="any" placeholder="Unknown"></div>
@@ -87,13 +101,28 @@ th{font-weight:570;color:#405a52;font-size:.83rem}th:first-child,td:first-child{
 <tbody id="rows"></tbody>
 </table></div>
 <p class="note">Bars compare storage demand.  Your line is highlighted.  All rows use the same schedule and outage.</p>
+<hr>
+<h2>With grouped heartbeats</h2>
+<div class="cards">
+<div><small>Entries after grouping</small><b id="compactCount"></b><small id="spanCount"></small></div>
+<div><small>Estimated storage</small><b id="compactSpace"></b><small id="save"></small></div>
+</div>
+<p class="note">Only consecutive healthy check-ins can share a span.  All extra events stay separate.  The figures above still show full demand if every reading must be kept.  Grouping at the gateway saves no radio airtime.</p>
+<hr>
+<h2>Remote line timing</h2>
+<div class="cards">
+<div><small>Routine time available</small><b id="routine"></b><small>After guards and reserve</small></div>
+<div><small>Whole slots per window</small><b id="slots"></b><small id="needed"></small></div>
+</div>
+<p id="timing" class="note"></p>
+<p class="note">A trap wakes only for its assigned slot.  Any trap acting as a relay must also listen for its neighbours.  A missed opportunity may delay an alert by a full period or longer.</p>
 </section>
 </article>
 </div>
 <footer>
 <h2>What the estimates mean</h2>
 <p>The gateway stays powered and hears every unique report while its receiver is offline.  Each device contributes the outage hours divided by the reporting interval, rounded up, plus the specified extras.  Storage excludes filesystem overhead and temporary copies used during recovery.  The reference ESP32-S3 layout shares 1.5 MiB with the radio identity and other files.  Never assume that space is free.</p>
-<p>The default models NZ Narrow at SF7, 62.5 kHz, 4/5 and a 32-symbol preamble.  Burst time is the sum of transmission times, rounded for display.  Collisions, other users and backoff can increase elapsed time or lose messages.  Spread routine reports over their entire interval.</p>
+<p>The default models NZ Narrow at SF7, 62.5 kHz, 4/5 and a 32-symbol preamble.  Burst time is the sum of transmission times, rounded for display.  Collisions, other users and backoff can increase elapsed time or lose messages.  Spread routine reports within the time when the whole route is available.</p>
 <p>Recovery assumes sustained total uploads minus new routine arrivals, with no further alarms.  If the gateway itself loses power, each sender needs its own persistent copy.  Only physical tests can establish reliable capacity.</p>
 </footer>
 </main>
@@ -116,6 +145,30 @@ function estimate({nodes, hours, days, extra, cost, rate, record, member, budget
     throw Error('Values are too large to calculate exactly.');
   return {perNode, events, bytes, duty, seconds, drain, fit};
 }
+// Stored counts per device are estimates, not decisions about individual events.
+function checkIns({nodes, extra, runs, record, summary, member}, raw) {
+  const beats = raw.perNode - extra;
+  const groups = Math.min(beats,runs);
+  const fold = groups < beats && groups*summary < beats*record;
+  const entries = fold ? nodes*(groups+extra) : raw.events;
+  const bytes = fold ? nodes*(groups*summary+extra*record+member) : raw.bytes;
+  return {fold,entries,bytes,groups:fold ? groups*nodes : 0};
+}
+// One cohort in a shared listening window within one reporting period.
+function opportunity({group,overlap,guard,reserve,slot,awake,hours,cost}) {
+  const windowSec = Math.min(overlap,Math.floor(hours*3600));
+  const seconds = Math.max(0,windowSec-2*guard-reserve);
+  const sleep = slot>awake, short = slot*1000<cost;
+  const slots = sleep || short ? 0 : Math.floor(seconds/slot);
+  let message;
+  if (!seconds) message='No routine overlap remains.  Keep the event for the next reachable window.';
+  else if (sleep) message='The slot exceeds the trap\'s awake limit.  Do not extend its wake time.';
+  else if (short) message='The estimated radio traffic alone exceeds the slot.  Allow a longer opportunity.';
+  else if (slots<group) message=(group-slots)+(group-slots===1 ? ' trap needs' : ' traps need')+' another opportunity.  Never wrap into an occupied slot.';
+  else message='The group fits on paper with '+(seconds-group*slot)+' routine seconds left.  Check each trap\'s own wake window, clock and return path.';
+  if (overlap>windowSec) message+='  Listening time is limited to one reporting period.';
+  return {seconds,slots,message};
+}
 const fields = [...document.querySelectorAll('input')];
 const el = id => document.getElementById(id);
 const show = (id, value) => { el(id).textContent = value; };
@@ -135,6 +188,8 @@ function render() {
         throw Error('Check '+f.labels[0].textContent.trim().toLowerCase()+'.  Use a valid number in range.');
       p[f.id] = f.value === '' ? null : f.valueAsNumber;
     }
+    if (![p.runs,p.summary,p.group,p.overlap,p.guard,p.reserve,p.slot,p.awake].every(Number.isSafeInteger))
+      throw Error('Use whole numbers within the supported precision.');
     const x = estimate(p);
     const cards = [...new Set([100,250,500,1000,p.nodes])].sort((a,b)=>a-b)
       .map(n => [n, estimate({...p,nodes:n})]);
@@ -147,6 +202,17 @@ function render() {
     show('burstCount', fmt(Math.ceil(p.nodes*p.burst/100))+' simultaneous reports');
     show('drain', duration(x.drain));
     show('limit', x.fit == null ? 'Unmeasured' : fmt(x.fit)+' devices');
+    const h = checkIns(p,x);
+    show('compactCount',fmt(h.entries));
+    show('spanCount',h.fold ? fmt(h.groups)+' spans + '+fmt(p.nodes*p.extra)+' extra' : 'Kept as individual reports');
+    show('compactSpace',fmt(h.bytes/1024,1)+' KiB');
+    show('save',fmt(100*(1-h.bytes/x.bytes),1)+'% smaller including registry');
+    const w = opportunity(p);
+    show('routine',fmt(w.seconds)+' s');
+    show('slots',fmt(w.slots));
+    show('needed',fmt(p.group)+' required in this group');
+    show('timing',w.message);
+    el('timing').className = w.slots<p.group ? 'note warn' : 'note';
     const warnings = [];
     if (x.fit == null) warnings.push('Measure available storage after reserving working space, then enter the net budget.');
     else if (x.fit < p.nodes) warnings.push('Storage shortfall of '+fmt(x.bytes/1024-p.budget,2)+' KiB.');

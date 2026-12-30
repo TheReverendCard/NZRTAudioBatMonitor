@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "ReceiverChange.h"
 #include "BatActivity.h"
+#include "test_line.h"
 #include <cassert>
 #include <string>
 using namespace site;
@@ -54,6 +55,8 @@ static void testBatActivity() {
 }
 
 int main() {
+  linepolicy::testHeartbeatSpans();
+  linepolicy::testRelayWindows();
   testBatActivity();
   Maintenance window={};
   assert(!window.chunk(1) && !window.expired(600000));
