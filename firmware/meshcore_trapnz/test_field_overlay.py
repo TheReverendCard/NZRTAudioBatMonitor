@@ -71,7 +71,7 @@ class FieldOverlay(unittest.TestCase):
         for nl in ("\n", "\r\n"):
             mesh, setup = generate(nl)
             self.assertNotIn("\n", (mesh + setup).replace(nl, ""))
-            self.assertIn("D5-01-r4", mesh)
+            self.assertIn("D5-01-r5", mesh)
             self.assertIn("strcmp(_prefs.password, ADMIN_PASSWORD) != 0", mesh)
             self.assertIn("client->permissions == PERM_ACL_READ_ONLY", mesh)
             self.assertIn("(data[4] >> 2) == TXT_TYPE_PLAIN", mesh)
@@ -109,7 +109,7 @@ HARNESS = r'''
 #include <cassert>
 #include <cstdint>
 #include <cstring>
-enum { TXT_TYPE_PLAIN, TXT_TYPE_CLI_COMMAND, TXT_TYPE_CLI_DATA };
+enum { TXT_TYPE_PLAIN=0, TXT_TYPE_CLI_DATA=1, TXT_TYPE_CLI_COMMAND=3 };
 struct Client {
   bool admin, shared_login;
   bool isAdmin() const { return admin; }
@@ -147,15 +147,24 @@ int main() {
   assert(calls == 1 && strlen(reply) == 159 && reply[160] == '!');
   run("ab|rx empty");
   assert(calls == 1 && reply[0] == 0);
-  run("rx status", TXT_TYPE_CLI_DATA); assert(!calls && !stock);
+  run("rx status", TXT_TYPE_CLI_DATA);
+  assert(calls == 1 && !stock && strcmp(reply, "OK") == 0);
+  run("31|rx status", TXT_TYPE_CLI_DATA);
+  assert(calls == 1 && !stock && strcmp(reply, "31|OK") == 0);
+  run("rx status", 2); assert(!calls && !stock);
+  run("rx status", TXT_TYPE_CLI_DATA, 1, true); assert(!calls && !stock && !reply[0]);
+  run("rx status", TXT_TYPE_CLI_DATA, 0); assert(!calls && !stock);
+  run("rx status\rreboot", TXT_TYPE_CLI_DATA); assert(!calls && !stock);
   run("rx status", TXT_TYPE_PLAIN, 0); assert(!calls && !stock);
   run("rx status", TXT_TYPE_PLAIN, 1, true); assert(!calls && !stock && !reply[0]);
   run("ab|rx status\rreboot"); assert(!calls && !stock);
   run("rx status\n"); assert(!calls && !stock);
   peer.shared_login = true;
+  run("ab|rx status", TXT_TYPE_CLI_DATA); assert(!calls && !stock);
   run("ab|rx status"); assert(!calls && !stock);
   peer.shared_login = false;
   peer.admin = false;
+  run("rx status", TXT_TYPE_CLI_DATA); assert(!calls && !stock);
   run("rx status"); assert(!calls && !stock);
   peer.admin = true;
   run("  ab|start ota"); assert(!calls && stock == 1);

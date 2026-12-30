@@ -143,6 +143,7 @@ int proveReceiver(char *hash, char *confirmation) {
   esp_fill_random(random,sizeof random); // Wi-Fi active
   hexText(random,16,nonce);
   if (!fingerprint(change.ca,hash)) return -106;
+  // The receiver proof is a wire protocol. Keep the r4 domain across firmware updates.
   const int n=snprintf(message,sizeof message,"D5-01-r4 receiver %s %s %s:%u",
                        nonce,hash,change.host,unsigned(change.port));
   const auto *info=mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
@@ -241,12 +242,12 @@ void trapGatewayBegin() {
   if (!mutex || nvs_open("d501",NVS_READWRITE,&storeHandle)!=ESP_OK) return;
   if (!prepareKey("ap",otaKey) || !prepareKey("upload",uploadKey) || !strcmp(otaKey,uploadKey)) {
     otaKey[0]=uploadKey[0]=0;
-    Serial.println("D5-01-r4 OTA keys unavailable");
+    Serial.println("D5-01-r5 OTA keys unavailable");
   }
   ReadResult result=loadItem("cfg",cfg);
   if (result==MISSING) {
     writable=true;
-    Serial.println("D5-01-r4 waiting for USB configuration");
+    Serial.println("D5-01-r5 waiting for USB configuration");
     return;
   }
   if (result!=GOOD || !valid(cfg,peers)) return;
@@ -283,7 +284,7 @@ void sitePoll() {
   }
   if (expired) {
     // Resume normal repeating and delivery with a fresh Wi-Fi stack.
-    Serial.println("D5-01-r4 OTA session expired");
+    Serial.println("D5-01-r5 OTA session expired");
     ESP.restart();
     return;
   }
@@ -335,7 +336,7 @@ void siteCommand(char *command, char *reply, size_t n) {
   snprintf(reply,n,"SITE ERR");
   if (strncmp(command,"site ",5)) return;
   char *s=command+5;
-  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r4"); return; }
+  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r5"); return; }
   if (!mutex) return;
   Guard lock;
   if (!strcmp(s,"status")) {
@@ -373,7 +374,7 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
   Guard lock;
   const char *s=command+3;
   if (!ready || saved) {
-    snprintf(reply,n,"D5-01-r4 %s",saved?"reboot":writable?"USB setup required":"fault");
+    snprintf(reply,n,"D5-01-r5 %s",saved?"reboot":writable?"USB setup required":"fault");
     return;
   }
   if (!uploading && change.expired(millis())) change.clear();
@@ -387,7 +388,7 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
     if (change.phase==ReceiverChange::IDLE) {
       char hash[65]={};
       fingerprint(cfg.ca,hash);
-      snprintf(reply,n,"D5-01-r4 active %s:%u CA %.16s peers=%u q=%u check=%d",
+      snprintf(reply,n,"D5-01-r5 active %s:%u CA %.16s peers=%u q=%u check=%d",
                cfg.host,unsigned(cfg.port),hash,unsigned(cfg.count),queued,lastCheck);
     } else if (change.phase==ReceiverChange::VERIFIED) {
       snprintf(reply,n,"RX verified %s:%u -> %s:%u CA %.16s q=%u confirm: rx %s %s",

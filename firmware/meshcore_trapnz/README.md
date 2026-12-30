@@ -1,6 +1,6 @@
 # MeshCore to Trap.NZ onboard translator
 
-**D5-01-r4 upgrade candidate, 30 December 2026.**  See [the Heltec V3 field guide](FIELD.md) for the separate MeshCore 1.19.0 target, receiver-only USB setup, authenticated receiver and certificate changes, local HTTPS storage, app checks, recovery and outstanding field tests.  The older bench profiles below intentionally change radio and administration settings.  Keep those profiles off deployed repeaters.
+**D5-01-r5 upgrade candidate, 30 December 2026.**  See [the Heltec V3 field guide](FIELD.md) for the separate MeshCore 1.19.0 target, the type 1 repeater command fix, receiver-only USB setup, authenticated receiver and certificate changes, local HTTPS storage, app checks, recovery and outstanding field tests.  The older bench profiles below intentionally change radio and administration settings.  Keep those profiles off deployed repeaters.
 
 **Bench revision 2, 30 December 2026.**  [Workstream #53](https://github.com/TheReverendCard/NZRTAudioBatMonitor/issues/53) builds on [the original translator](https://github.com/TheReverendCard/NZRTAudioBatMonitor/tree/02cfc16d1bcf92a55b503846dbdbad0a9e17c1de/firmware/meshcore_trapnz).  Start with the [radio and recovery checklist](BENCH.md) before changing any firmware.  No device deployment, provider registration or live sync is part of this build.
 

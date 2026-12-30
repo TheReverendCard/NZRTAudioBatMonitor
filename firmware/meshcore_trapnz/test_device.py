@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import provision
 import receiver
+import test_field_overlay
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("g++"),
@@ -23,10 +24,13 @@ class DeviceTest(unittest.TestCase):
                 header = folder / name
                 header.parent.mkdir(exist_ok=True)
                 header.touch()
+            # Drive the generated radio command handler and real siteAdmin together.
+            mesh, _ = test_field_overlay.generate()
+            dispatch = mesh[mesh.index("      if (is_retry)"):mesh.index("      int text_len")]
             exe = folder / "device"
             subprocess.run(["g++", "-std=c++17", "-I", tmp, "-I", str(Path(__file__).parent),
                             "-x", "c++", "-", "-lcrypto", "-o", str(exe)],
-                           input=HARNESS, text=True, check=True, timeout=60)
+                           input=HARNESS.replace("// DISPATCH", dispatch), text=True, check=True, timeout=60)
 
             root = folder / "receiver"
             wifi = folder / "wifi"
@@ -160,10 +164,26 @@ struct HTTPClient {
 #include "SiteGateway.cpp"
 #undef time
 
-string adminCommand(string command) {
-  uint8_t admin[32]={7};
+enum { TXT_TYPE_PLAIN=0, TXT_TYPE_CLI_DATA=1, TXT_TYPE_CLI_COMMAND=3 };
+struct RadioAdmin {
+  bool shared_login=false;
+  bool isAdmin() const { return true; }
+  struct { uint8_t pub_key[32]={7}; } id;
+};
+void handleCommand(uint32_t, char *command, char *reply) {
+  assert(!strcmp(command,"clock"));
+  strcpy(reply,"mock UTC");
+}
+void radioFrame(char *command, char *reply, uint8_t flags) {
+  RadioAdmin peer;
+  RadioAdmin *client=&peer;
+  bool is_retry=false, region_load_active=false;
+  uint32_t sender_timestamp=1;
+  // DISPATCH
+}
+string adminCommand(string command, uint8_t flags=TXT_TYPE_CLI_DATA) {
   char reply[160]={};
-  siteAdmin(admin,command.data(),reply,sizeof reply);
+  radioFrame(command.data(),reply,flags);
   return reply;
 }
 int main() {
@@ -172,6 +192,10 @@ int main() {
   std::getline(std::cin,expectedCA); std::getline(std::cin,fingerprint);
   std::replace(expectedCA.begin(),expectedCA.end(),'|','\n');
   trapGatewayBegin();
+  assert(adminCommand("clock")=="mock UTC");
+  assert(adminCommand("rx status")=="D5-01-r5 USB setup required");
+  assert(adminCommand("ab|rx status")=="ab|D5-01-r5 USB setup required");
+  assert(adminCommand("rx status",TXT_TYPE_CLI_COMMAND)=="D5-01-r5 USB setup required");
   while (std::getline(std::cin,line)) {
     if (line.empty()) continue;
     char reply[160]={};

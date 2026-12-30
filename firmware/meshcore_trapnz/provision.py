@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Set up a D5-01-r4 over trusted local USB, or print a public receiver plan.
+"""Set up a D5-01-r5 over trusted local USB, or print a public receiver plan.
 
 Use Python 3.10+ with receiver.py in the same directory.  For USB, install
 pyserial and specify --serial with either --peer (up to four times) or
@@ -162,12 +162,12 @@ def request(link, command, expected=None):
             if expected and reply != expected:
                 raise ProvisionError("Unexpected firmware version or save reply.")
             return
-    raise ProvisionError("Timed out waiting for a D5-01-r4 reply.")
+    raise ProvisionError("Timed out waiting for a D5-01-r5 reply.")
 
 
 def provision(link, steps):
     link.reset_input_buffer()
-    request(link, "site version", b"SITE OK D5-01-r4")
+    request(link, "site version", b"SITE OK D5-01-r5")
     for step in steps:
         saving = step in ("site commit", "site commit receiver-only")
         request(link, step, b"SITE OK saved reboot" if saving else None)

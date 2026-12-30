@@ -58,14 +58,14 @@ jobs:
           c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_site.cpp -o /tmp/site-test
           /tmp/site-test
           python -B -m unittest -v test_receiver test_provision test_field_overlay test_device
-      - name: Build D5-01-r4 from the configured repeater upgrade profile
+      - name: Build D5-01-r5 from the configured repeater upgrade profile
         run: |
           git clone --branch repeater-v1.19.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-site
           python prepare_field.py /tmp/meshcore-site --check
           python prepare_field.py /tmp/meshcore-site
           pio run -d /tmp/meshcore-site -e site_heltec_v3
           mkdir -p /tmp/d5
-          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r4-Heltec-V3-OTA.bin
+          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r5-Heltec-V3-OTA.bin
           cp receiver.py provision.py FIELD.md /tmp/d5/
           cd /tmp/d5
           echo "$GITHUB_SHA" > SOURCE.txt
@@ -73,6 +73,6 @@ jobs:
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: D5-01-r4-Heltec-V3-OTA
+          name: D5-01-r5-Heltec-V3-OTA
           path: /tmp/d5/
           if-no-files-found: error

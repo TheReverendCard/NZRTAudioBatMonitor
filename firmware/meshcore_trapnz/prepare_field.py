@@ -48,8 +48,11 @@ def admin_edits(changes, mesh):
         while (*start == ' ') ++start;
         const size_t prefix = strlen(start) > 4 && start[2] == '|' ? 3 : 0;
         if (!region_load_active && strncmp(start + prefix, "rx ", 3) == 0) {
+          // Stock repeaters accept type 1 for both commands and replies. The
+          // upstream echo and replay checks have already run above.
           if (!client->isAdmin() || client->shared_login || !sender_timestamp ||
-              (flags != TXT_TYPE_CLI_COMMAND && flags != TXT_TYPE_PLAIN)) return;
+              (flags != TXT_TYPE_CLI_DATA && flags != TXT_TYPE_CLI_COMMAND &&
+               flags != TXT_TYPE_PLAIN)) return;
           for (const char *p = start; *p; ++p) {
             if ((uint8_t)*p < 32 || (uint8_t)*p > 126) return;
           }
@@ -71,7 +74,7 @@ def repeater_edits(changes, mesh, setup):
     loaded = "  _cli.loadPrefs(_fs);"
     edit(changes, mesh, loaded, loaded + """
   if (!_prefs.password[0] || strcmp(_prefs.password, ADMIN_PASSWORD) == 0) {
-    Serial.println("D5-01-r4: set a non-default administrator password locally");
+    Serial.println("D5-01-r5: set a non-default administrator password locally");
   }""")
     # Keep existing key-based ACL logins. Reject empty and factory passwords
     # at every password-based admin login, including after a settings change.
