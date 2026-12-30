@@ -53,3 +53,16 @@ node smoke-spare.mjs Spare-XIAO.html
 4. The page only queries DeviceInfo and SelfInfo and then closes its port.  It does not request adverts, set radio parameters, grant permissions or send a test event.  An appropriate reported model does not establish working RF.  The source is tested with simulated serial frames.  Physical checks are still required.
 
 Before enrolling, choose a durable sensor identity.  The r6 configuration can append bindings, up to four, and cannot replace or delete one in normal setup.  Reserve a test slot only if you plan to keep it.  Follow [FIELD.md](../FIELD.md) and [BAT_ACTIVITY.md](../BAT_ACTIVITY.md) for enrolment and receiver allowlisting.  Use a distinct test ID and isolate it from research data.  Verify actual receiver storage and publication independently of the sender's local send result.
+
+## Optional New Zealand narrow setup for a new spare
+
+Use only for the specific bench transition from a newly flashed Xiao S3 WIO reporting 869.618 MHz, 62.5 kHz, SF8 and 4/5 to a gateway using **917.375 MHz, 62.5 kHz, SF7 and 4/5**.  Verify the intended network and equipment before applying.  For a different profile use your usual companion configuration tool.
+
+```sh
+python build.py --nz
+node smoke-nz.mjs XIAO-NZ.html
+```
+
+Close other serial clients and open `XIAO-NZ.html`.  Attach the LoRa antenna, select **Read spare radio**, and choose the spare's USB port.  Confirm the current and proposed settings, model and public key before pressing **Apply NZ Narrow to this spare**.  The page reopens the same port and checks identity and parameters before issuing a single MeshCore radio profile command.  It refuses an unexpected profile and an enabled or unknown client repeat state because the radio command can clear that setting.  It checks the key, transmit power and new profile on read-back.  This does not enrol a peer or request any LoRa transmission.
+
+If verification fails, use **Read spare radio** again before making any decision.  For a persistence check, power cycle the spare and read it again.  Keep the original read-only page for other inspections.  The simulations exercise a switched radio, repeat enabled, repeated clicks, stale read-back and an already configured radio.

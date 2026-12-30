@@ -55,9 +55,12 @@ SERIAL_PINS.update({
 })
 
 
-def assemble(files, spare=False):
+def assemble(files, spare=False, nz=False):
+    spare = spare or nz
     pins = SERIAL_PINS if spare else PINS
     modules = ("spare.mjs",) if spare else ("flow.mjs","radio.mjs","ui.mjs")
+    if nz:
+        modules += ("nz.mjs",)
     chunks = []
     for name, expected in pins.items():
         raw = files[name].replace(b"\r\n", b"\n").rstrip(b"\n") + b"\n"
@@ -78,7 +81,7 @@ def assemble(files, spare=False):
     if ".isVerified(" in script or re.search(r'</script|\bimport\s*\(|^(?:export|import)\s', review, re.I|re.M):
         raise ValueError("Review module format")
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    page = (ROOT / ("spare.html" if spare else "page.html")).read_text(encoding="utf-8")
+    page = (ROOT / ("nz.html" if nz else "spare.html" if spare else "page.html")).read_text(encoding="utf-8")
     return (page.replace("@HASH@", digest)
             .replace("@LICENSE@", html.escape(files["LICENSE"].decode("utf-8")))
             .replace("@SCRIPT@", script))
@@ -87,12 +90,14 @@ def assemble(files, spare=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Offline MeshCore.js checkout at " + REVISION)
-    parser.add_argument("--spare", action="store_true", help="Build the read-only XIAO USB companion page")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--nz", action="store_true", help="Build separate XIAO NZ Narrow configuration page")
+    target.add_argument("--spare", action="store_true", help="Build the read-only XIAO USB companion page")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.output is None:
-        args.output = Path("Spare-XIAO.html" if args.spare else "Receiver-Setup.html")
-    result = assemble(get_client(args.source, SERIAL_PINS if args.spare else PINS), args.spare)
+        args.output = Path("XIAO-NZ.html" if args.nz else "Spare-XIAO.html" if args.spare else "Receiver-Setup.html")
+    result = assemble(get_client(args.source, SERIAL_PINS if args.spare or args.nz else PINS), args.spare, args.nz)
     if args.output.suffix.lower() != ".html":
         parser.error("Use a new .html output file")
     with args.output.open("x", encoding="utf-8", newline="\n") as out:
