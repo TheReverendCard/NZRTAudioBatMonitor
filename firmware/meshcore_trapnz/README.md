@@ -1,5 +1,7 @@
 # MeshCore to Trap.NZ onboard translator
 
+**Start here.**  [Initial gateway provisioning](FIELD.md) uses trusted USB.  To change an existing r5 or r6 receiver, the [browser setup page](browser/README.md) is the preferred experimental option.  Use the manual administrator commands as a fallback.  See the [V1 service visit plan](../../docs/2026-12-31-v1-recovery-and-meshcore.md) for the separate acoustic sender work.
+
 **D5-01-r6 experimental branch, 30 December 2026.**  [Acoustic monitoring](BAT_ACTIVITY.md) adds private BA1 bat notifications, separate storage for morning collection, and optional Home Assistant MQTT events.  It leaves the audio receiver, BatDaily and Trap.NZ submissions alone.  [Field instructions](FIELD.md) describe the r6 test build.  The [r5 guide](https://github.com/TheReverendCard/NZRTAudioBatMonitor/blob/bdc973c6d4ec7f3cf7e219aa7930db265b166997/firmware/meshcore_trapnz/FIELD.md) remains available for existing installations.
 
 **D5-01-r5 upgrade candidate, 30 December 2026.**  See [the Heltec V3 field guide](FIELD.md) for the separate MeshCore 1.19.0 target, the type 1 repeater command fix, receiver-only USB setup, authenticated receiver and certificate changes, local HTTPS storage, app checks, recovery and outstanding field tests.  The older bench profiles below intentionally change radio and administration settings.  Keep those profiles off deployed repeaters.

@@ -2,6 +2,8 @@
 
 **Experimental D5-01-r6, 30 December 2026.**  This path carries one unverified notification per trigger.  It cannot carry WAVs, identify a species, count animals or establish a verified bat pass.  It uses a separate local HTTPS service and a separate morning export.  It does not edit BatDaily, upload audio, schedule a job or write to Trap.NZ.  Keep the current audio service and its laptop available for audio uploads.  Do not point a recorder at this service.
 
+See the [V1 recording recovery and notification trial](../../docs/2026-12-31-v1-recovery-and-meshcore.md) for the next recorder update.  The sender still requires compatible hardware, a dedicated identity and bench validation.
+
 ## Why a monitoring station
 
 Trap.NZ uses a [Camera monitoring station](https://help.trap.nz/books/trapnz-comprehensive-user-guide/page/camera-trap-recording-and-reporting-including-ai) for image-based detections.  The [API](https://api2.trap.nz/docs) camera report has a date, AI and species tags, confidence and review fields.  The trap sensor event list has no acoustic detection.  The [acoustic monitoring discussion](https://forums.trap.nz/t/acoustic-monitoring/12467) and [project categories](https://help.trap.nz/books/trapnz-comprehensive-user-guide/page/project-categories) suggest an acoustic monitoring type and Bat as a monitoring species.

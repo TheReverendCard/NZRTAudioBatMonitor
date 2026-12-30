@@ -193,3 +193,9 @@ Changed coordinating [acoustic calibration handoff](AR4_XIAO_ACOUSTIC_MATCH_CALI
 ## 2026-11-25:  Trap heartbeats and MeshCore receiver integration
 
 Documented the proposed trap-node heartbeat with an early post-wake ESP32-S3 chip temperature, matched reference measurements, timed relay listening, and receiver-side Trap.NZ reporting.  The next trial uses a reed switch, an offline interval and two receivers to check event recovery and duplicate handling.  Firmware, provider integration and proxy accuracy await validation.  [Design and test details](TRAPNZ_MESHCORE.md) · [Tracking issue #53](https://github.com/TheReverendCard/NZRTAudioBatMonitor/issues/53)
+
+## 31 December 2026 · V1 service visit and gateway administration
+
+[Recover V1 recordings before the radio trial](2026-12-31-v1-recovery-and-meshcore.md).  Confirm the deployed build, radio and pinout.  Keep the recording repair deployable with the sender off.  The existing r6 receiver and encoder support a separate acoustic activity alert.  A live V1 transmitter is still pending.  Preserve the WAV and BatDaily paths.
+
+The first site confirmed authenticated r5 migration to a NAS via the manual phone sequence, with an empty queue.  Synthetic notification trials passed separately.  For future receiver changes use the [browser workflow](../firmware/meshcore_trapnz/browser/README.md) first on a bench.  Tested with simulated Bluetooth only.  Keep the app fallback and separate human confirmation.  First setup and peer enrolment still use USB.

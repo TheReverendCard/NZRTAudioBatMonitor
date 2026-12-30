@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-@HASH@'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeshCore · Receiver setup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5ef;color:#17352e;font:16px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:24px 16px 68px}header{padding:24px 26px;border-radius:18px 18px 0 0;background:#133d34;color:white}
+small{color:#a8dbc0;font-weight:700;letter-spacing:1.5px}h1,h2,p{margin:0 0 12px}h1{font-size:clamp(25px,5vw,36px);letter-spacing:-1px}h2{font-size:20px}
+section{background:white;margin:14px 0;padding:22px;border:1px solid #c7d8cc;border-radius:14px}
+button,select,input,textarea{font:inherit;border-radius:8px;max-width:100%;padding:10px 14px;border:1px solid #859d90}
+button{background:#126047;color:white;border:1px solid #126047;cursor:pointer;font-weight:600;margin:5px 6px 5px 0}
+button.alt{background:white;color:#174737}button:disabled{background:#e4ebe5;color:#657168;border-color:#dfe8df;cursor:default}
+label,code{display:block;margin:10px 0}select,input[type=password],textarea{width:100%;background:#fbfcf9}input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
+code,pre,textarea{font:14px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#message{position:sticky;top:0;z-index:1;background:#d9edd8;color:#124336;padding:15px 22px;font-weight:620;overflow-wrap:anywhere}
+#target{font-weight:700}aside{padding:12px;background:#fff2d3;color:#46361d}summary{cursor:pointer}
+</style>
+</head>
+<body><main>
+<header><small>MESHCORE &nbsp; / &nbsp; D5-01 &nbsp;·&nbsp; r5 / r6 &nbsp;·&nbsp; EXPERIMENTAL</small>
+<h1>Change a notification receiver</h1>
+<p>Use a configured gateway and its Bluetooth administrator companion.  Keep the receiver running.  Initial setup and sensor enrolment use USB.</p></header>
+<div role="status" id="message">Connect a companion to begin.</div>
+<noscript>This local page requires JavaScript.</noscript>
+<section><h2>1 &nbsp; Connect the XIAO</h2>
+<aside>Read pending messages in your regular app first and disconnect it.  This page reads replies from the same inbox.  Other incoming messages it reads will appear below only until you reload or close the page.</aside>
+<label><input type="checkbox" id="inbox"> I have checked my inbox and can use this companion for setup.</label>
+<button id="connect" disabled>Connect with Bluetooth</button><button class="alt" id="disconnect">Disconnect and reset</button>
+<code id="companion"></code></section>
+<section id="other" hidden><h2>Other messages read during setup</h2><p>Save any information you need before leaving.</p><pre id="messages"></pre></section>
+<section><h2>2 &nbsp; Select the gateway</h2>
+<label>Repeater<select id="gateway" disabled></select></label>
+<code id="key"></code>
+<label><input id="identity" type="checkbox" disabled> The full public key matches my gateway.</label>
+<label>Administrator password · leave blank for an existing session
+<input id="password" type="password" autocomplete="off" disabled></label>
+<button id="login" disabled>Check access and read status</button>
+<button class="alt" id="status" disabled>Refresh status</button><code id="current"></code></section>
+<section><h2>3 &nbsp; Choose the public receiver plan</h2>
+<p>Use the public lines from <b>rx begin</b> through <b>rx status</b> produced by <b>--admin-plan</b>.  Keep all passwords, tokens and private keys out of this box.</p>
+<label>Plan text file <input type="file" accept=".txt,text/plain" id="file" disabled></label>
+<label>Or paste the public plan<textarea id="config" spellcheck="false" autocomplete="off" rows="6" disabled></textarea></label>
+<p>Testing pauses gateway delivery for up to ten minutes.  It requires an empty queue.  Keep the page open.</p>
+<button id="test" disabled>Test receiver</button><button class="alt" id="cancel" disabled>Cancel proposal</button></section>
+<section><h2>4 &nbsp; Review and save</h2><code id="target"></code>
+<label><input id="approve" type="checkbox" disabled> The proposed address and CA fingerprint match the receiver console.</label>
+<button id="apply" disabled>Apply and check</button>
+<p>If a save reply is missing, refresh status before taking further action.  An unsaved proposal expires after ten minutes.</p></section>
+<details><summary>About this local tool and MeshCore.js licence</summary><pre>@LICENSE@</pre></details>
+</main>
+<script type="module">@SCRIPT@</script>
+</body></html>
