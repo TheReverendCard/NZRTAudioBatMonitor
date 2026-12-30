@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import threading
 import unittest
 
 import bat_mqtt
@@ -32,25 +33,32 @@ class BrokerIntegration(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind((HOST, 0))
             self.port = sock.getsockname()[1]
-        config = self.root / "broker.conf"
-        config.write_text(f"listener {self.port} {HOST}\nallow_anonymous true\n"
-                          "persistence false\nlog_dest stderr\nlog_type all\n", encoding="ascii")
-        log = self.root / "broker.log"
-        with log.open("wb") as output:
-            broker = subprocess.Popen([MOSQUITTO, "-c", str(config)], cwd=self.root,
-                                      stdout=output, stderr=subprocess.STDOUT)
+        # Mosquitto 2.x binds -p to localhost without needing a readable
+        # external config file. Never use that option on 1.x.
+        version = subprocess.run([MOSQUITTO, "-h"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, timeout=5).stdout
+        self.assertIn(b"mosquitto version 2.", version)
+        broker = subprocess.Popen([MOSQUITTO, "-p", str(self.port), "-v"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(broker.stdout.close)
         self.addCleanup(self.stop, broker)
-        # Wait for our own listener. If another process won the ephemeral port
-        # race, fail here without connecting to it or falling back to port 1883.
-        end = time.monotonic() + 8
-        while time.monotonic() < end:
-            if broker.poll() is not None:
-                self.fail("Test broker exited during startup")
-            if b" running" in log.read_bytes():
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("Test broker did not announce readiness")
+        ready = threading.Event()
+        output = []
+
+        def collect():
+            for line in broker.stdout:
+                output.append(line)
+                if b" running" in line:
+                    ready.set()
+            ready.set()
+
+        reader = threading.Thread(target=collect, daemon=True)
+        reader.start()
+        self.assertTrue(ready.wait(timeout=8), "No response from test broker")
+        report = b"".join(output)
+        self.assertIn(b" running", report)
+        self.assertNotIn(b"Address already in use", report)
+        self.assertIsNone(broker.poll())
 
     @staticmethod
     def stop(broker):
