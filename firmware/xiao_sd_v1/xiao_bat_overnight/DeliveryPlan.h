@@ -1,0 +1,59 @@
+#pragma once
+// Fast daytime scheduling only. Names are hints and never proof of delivery.
+// The separate slow pass still reads acknowledgement contents and metadata.
+#include <cstdlib>
+#include <cstring>
+namespace DeliveryPlan {
+constexpr unsigned NIGHT_FOLDER_CLIPS = 128;
+inline bool rotate(const char *folder,unsigned sequence) {
+  return sequence!=0 && sequence%NIGHT_FOLDER_CLIPS==0 && !strncmp(folder,"/night_",7);
+}
+struct Name { char value[56]; };
+inline int lexical(const void *a, const void *b) {
+  return strcmp(static_cast<const Name *>(a)->value, static_cast<const Name *>(b)->value);
+}
+inline const char *stamp(const char *name) {
+  const char *p = strchr(name, '_');
+  return p ? p + 1 : name;
+}
+inline int newest(const void *a, const void *b) {
+  const char *x = static_cast<const Name *>(a)->value;
+  const char *y = static_cast<const Name *>(b)->value;
+  int order = strcmp(stamp(y), stamp(x));
+  return order ? order : strcmp(y, x);
+}
+// Reads a closed folder to a bounded, transient array. No directory handle
+// is open when a new marker is written. Caller falls back on any failure.
+struct Names {
+  Name *items = nullptr;
+  size_t count = 0, capacity = 0;
+  Names() = default;
+  Names(const Names &) = delete;
+  Names &operator=(const Names &) = delete;
+  ~Names() { free(items); }
+  bool add(const char *s) {
+    if (strlen(s) >= sizeof(Name::value)) return false;
+    if (count == capacity) {
+      const size_t next = capacity ? capacity * 2 : 32;
+      if (next > 16384) return false;
+      Name *more = static_cast<Name *>(heap_caps_realloc(items, sizeof(Name)*next,
+                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      if (!more) return false;
+      capacity = next;
+      items = more;
+    }
+    strcpy(items[count++].value, s);
+    return true;
+  }
+  void sort(bool folders) {
+    if (count > 1) qsort(items, count, sizeof(Name), folders ? newest : lexical);
+  }
+  bool receiptHint(const char *wav) const {
+    Name key{};
+    if (strlen(wav) + sizeof(".acked") > sizeof(key.value)) return false;
+    strcpy(key.value, wav);
+    strcat(key.value, ".acked");
+    return count && bsearch(&key, items, count, sizeof(Name), lexical) != nullptr;
+  }
+};
+}

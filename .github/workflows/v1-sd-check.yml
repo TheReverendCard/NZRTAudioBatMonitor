@@ -1,0 +1,31 @@
+name: V1 SD delivery candidate
+on:
+  push:
+    branches: ['exp/v1-sd-backlog-1-0-11']
+    paths: ['firmware/xiao_sd_v1/**', '.github/workflows/v1-sd-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: firmware/xiao_sd_v1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise queue and receipt handling
+        run: |
+          python3 -B test_delivery_source.py
+          python3 -B test_day.py
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 board support
+        run: |
+          index=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls "$index"
+          arduino-cli core install esp32:esp32@4.0.0 --additional-urls "$index"
+      - name: Compile XIAO ESP32-S3 with OPI PSRAM
+        run: arduino-cli compile --jobs 2 --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,CDCOnBoot=default xiao_bat_overnight

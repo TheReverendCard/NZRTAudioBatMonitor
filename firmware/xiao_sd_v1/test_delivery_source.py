@@ -1,0 +1,40 @@
+"""Source invariants for the daytime delivery candidate; not hardware testing."""
+from pathlib import Path
+import re
+
+p=Path(__file__).resolve().parent
+f=p/'xiao_bat_overnight'
+s=(f/'xiao_bat_overnight.ino').read_text(encoding='utf-8-sig')
+q=(f/'DayDelivery.h').read_text(encoding='utf-8-sig')
+h=(f/'ResilientStorage.h').read_text(encoding='utf-8-sig')
+assert 'ENABLE_DAY_BULK = true' in s and 'WIFI_BACKUP_HEALTHY_SD = false' in s and 'ENABLE_WIFI_ACTIVITY_NOTICES = false' in s
+assert 'deliveryNextEpoch=0;morningSyncPending=true;' in s and 'morningSyncPending=false;syncClock()' in s
+assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DAY_DELIVERY_RETRY_SECONDS' in s
+assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
+assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
+assert 'DayDelivery::writeMeta(path,deliveryMeta)' in s
+assert '!ok || WIFI_BACKUP_HEALTHY_SD' in s
+assert 'verifyClipAfterRemount((const uint8_t*)clip)' in s
+assert 'Resilience::post(clipUrl' in q and 'DAY_DELIVERY NO_ACK' in q and q.index('Resilience::post(clipUrl')<q.index('atomicText(ack,receipt)')
+assert 'reconcile(dir,bench,deadline' in q and 'deliveryAuditWeek!=week' in s
+assert 'night_' in q and 'startup_' in q and 'bench_' in q
+assert 'meta.valid=0' in q and 'meta.hash!=disk.hash' in q and 'suffix(f->d_name,".wav")' in q
+assert 'sampleRate==192000' in h and 'String(sampleRate)' in h
+assert 'ACTIVITY_V1 device_id=' in q and 'start_utc_us=' in q
+b=p.parent/'XiaoSD_v1.0.8'/'xiao_bat_overnight'/'xiao_bat_overnight.ino'
+if b.exists():
+    old=b.read_text(encoding='utf-8-sig')
+    for start,end in [('bool monitorNight(', 'void printSchedule('),('bool startupRecording(', 'bool monitorNight('),('bool startMic(', 'void remember('),('bool calibrate(', 'bool startupRecording(')]:
+        body=lambda t:t[t.index(start):t.index(end,t.index(start)+len(start))]
+        assert body(old)==body(s),start
+    for name in ['PERIODIC_SECONDS','PERIODIC_CLIP_SECONDS','MAX_CLIP_SECONDS','POST_EVENT_SECONDS','TRIGGER_RMS_MULTIPLIER','MIN_TRIGGER_RMS','RECORD_RATE_HZ','PCM_SAMPLE_RATE_HZ','SD_SPI_HZ']:
+        get=lambda t:re.search(r'\b'+name+r'\s*=\s*([^;]+);',t).group(1)
+        assert get(s)==get(old),name
+assert 'time_t deadline=start-(time_t)PRE_NIGHT_WAKE_SECONDS;' in s
+assert 'DAY_DELIVERY_SLICE_SECONDS' not in s and 'DAY_DELIVERY_IDLE_SECONDS = 1800' in s
+assert 'bench ? 0 : DAY_DELIVERY_IDLE_SECONDS' in s and 'now+time_t(300)' in s
+assert 'files.receiptHint(leaf)' in q and 'clean && !expired() && reconcile(dir,bench,deadline' in q
+assert 'lastProgress=esp_timer_get_time();' in q and 't.stop="no_progress"' in q
+assert 't.stop="cutoff"' in q
+assert 'totals.pending && !totals.failed && totals.sent' in s and 'time(nullptr)<deadline);' in s
+print('V1.0.11 source invariants PASS (not hardware or transport qualification)')
