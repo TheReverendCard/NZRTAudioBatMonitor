@@ -1,96 +1,64 @@
-# Onboard MeshCore → Trap.NZ translator
+# MeshCore to Trap.NZ onboard translator
 
-**Bench prototype** for #53. The gateway is a XIAO ESP32-S3 with Wio-SX1262
-running a MeshCore USB companion build. The translator runs on that same
-ESP32, not on a PC or cloud relay. A normal MeshCore repeater can forward
-traffic to it; this companion build is not a replacement for that repeater.
-Wi-Fi is backhaul for authenticated HTTPS only. No TTN, LoRaWAN concentrator,
-ChirpStack, or modifications to deployed acoustic/mesh firmware are needed.
+**Bench revision 2, 30 December 2026.**  [Workstream #53](https://github.com/TheReverendCard/NZRTAudioBatMonitor/issues/53) builds on [the original translator](https://github.com/TheReverendCard/NZRTAudioBatMonitor/tree/02cfc16d1bcf92a55b503846dbdbad0a9e17c1de/firmware/meshcore_trapnz).  Start with the [radio and recovery checklist](BENCH.md) before changing any firmware.  No device deployment, provider registration or live sync is part of this build.
 
-## Payload and binding
+## Architecture
 
-One pre-paired private MeshCore direct-message contact per prototype gateway.
-The hook accepts ordinary decoded direct messages from that contact's full
-32-byte identity, not group/channel messages, advertisements, names or sender
-IDs claimed in the text. A local allowlist binds the contact to one
-provider-provisioned Trap.NZ sensor ID. Pair it using the normal MeshCore USB
-companion workflow; don't expose a Wi-Fi companion server.
-
-Send as plain text (no spaces): `TN1,<seq>,<utc>,<event>,<state>,<mV>,<bait>`.
-The event timestamp is UNIX seconds UTC from the **sensor**, not the time a
-repeater heard it. Valid bench clock range is 2024–2037. Use a monotonically
-increasing, non-wrapping sequence per sensor, retained across power loss.
-Order both sequence and event time; this initial receiver ignores lower
-or repeated sequence numbers rather than rewinding current state.
-
-| Event | State | Meaning |
+| Target | Radio role | Reception |
 | --- | --- | --- |
-| S | S | Set |
-| X | X | Sprung |
-| H | S, X or U | Heartbeat; unknown omits status |
-| B | U | Bait level (0–100%, disabled until provider approves units) |
+| `trapnz_xiao_gateway` | XIAO **ESP32-S3** with Wio-SX1262, USB companion | The existing decoded plain direct-message callback checks the full paired key.  This target retains the upstream companion radio defaults.  Configure the correct local radio settings separately. |
+| `trapnz_heltec_gateway` | Heltec WiFi LoRa 32 V3, upstream simple repeater with bench restrictions | MeshCore checks the sender.  Only read-only ACL peers sending plain direct messages can enter the translator.  A second full-key check binds each sensor.  Serial `tn status` reads the stored counts. |
 
-Battery is in millivolts, 0 means absent; render it as volts for Trap.NZ.
-Bait must be 0 for non-bait events. No chip-temperature mapping in this
-version. For the first bench run, manually send e.g.
-`TN1,1,1796169600,X,X,3700,0` with your own current UTC epoch and then a
-second set message with a higher sequence. There is no new sensor firmware here.
+The separate XIAO **nRF52840** kit can run a stock MeshCore companion as a sender.  Neither gateway binary is for that board.  Gateway HTTPS uses the ESP32 Wi-Fi radio.  These are MeshCore application messages, with no TTN or LoRaWAN gateway role.
 
-## Upload and failure handling
+Upstream [MeshCore at the project pin](https://github.com/meshcore-dev/MeshCore/tree/81dbae592ffad40b4212bc0b37e82b38da08f4bc) owns the radio, peer authentication, routing and ACL.  The overlay changes a private build checkout only.  The local event parser, persistence and provider code remain separate from the MeshCore sources.  A general decoded-message callback for a read-only ACL peer could be proposed upstream independently.  No upstream changes have been published.
 
-- The radio callback validates and queues without waiting for HTTPS. A
-  FreeRTOS worker journals up to eight records in NVS and sends in order when
-  Wi-Fi and UTC time are valid. The saved identity and sensor binding must
-  match on reboot. Offline records retain the original timestamp.
-- In live mode, each record is marked in-flight durably before POST.
-  Only HTTP 201 removes it. Other results, ambiguous timeouts or a reset
-  during submission stop replay and retain the record for reconciliation.
-  No blind duplicate POST. The prototype lacks an operator recovery UI;
-  inspect the NVS journal and check Trap.NZ records before attempting any
-  reset or replay. Don't erase the journal or reuse a sensor with reset
-  sequence numbers.
-- MeshCore delivery is **not** a durable-receipt or upload acknowledgment.
-  A full mailbox/journal or flash failure can lose an incoming message, and
-  this is not yet surfaced to the field sender. Add explicit persisted
-  receipts, queue visibility, reconciliation and sensor retry before a field
-  trial where every event matters. Not a substitute for physical checks.
-- Default is offline, `TN_LIVE=0`. A blank config is intentionally inactive.
-  A local dry-run config with a paired key and sensor ID accepts messages
-  into NVS but will not use Wi-Fi or empty the journal.
-- Live code uses the documented `POST /sensorRecords` with normal TLS
-  validation and an access token. Production credential acquisition/refresh
-  is **not** implemented. Confirm provider permission, sensor association,
-  OAuth path and a designated test installation before enabling a short-lived
-  provider access token. The token and Wi-Fi credentials are compiled into
-  that bench binary; do not distribute it or commit its private config. Use a
-  separate clean journal/device for the live test, not the dry-run queue.
+## Configuration and message contract
 
-## Build / verify
+Keep a copy of `GatewayConfig.example.h` outside Git.  Replace the empty `TN_BINDINGS` macro with one to four rows in the order shown there.  Each row pairs a full 64-hex-digit public key with a distinct provider sensor ID.  Test only with synthetic IDs and `TN_LIVE=0`.  Empty or invalid settings disable the bridge.  A local header using the original single `TN_PEER_HEX` and `TN_SENSOR_ID` definitions also works on fresh storage.  Keep sensor ID independent of the trap or deployment being serviced.
 
-From this directory, with Python and PlatformIO:
+Send `TN1,<seq>,<utc>,<event>,<state>,<mV>,<bait>` as plain text without spaces.  Use an increasing non-wrapping unsigned 32-bit sequence retained across sensor resets, starting at one or higher.  UTC means the sensor observation time in Unix seconds during 2024–2037.  Use integer millivolts from 1000 to 6000, or zero to omit voltage.  The translator converts to volts.  Bait must be zero except for B events.
+
+| Event code | State code | [Trap.NZ sensorRecords](https://api2.trap.nz/docs) event | Handling |
+| --- | --- | --- | --- |
+| S | S | Set | Set status |
+| X | X | Sprung | Sprung status |
+| H | S, X or U | Heartbeat | U omits status |
+| V | U | Vibration | No status change or inferred capture |
+| B | U | Baitlevel | 0–100 candidate percentage.  Disabled pending confirmation of provider units. |
+
+## Persistence and delivery
+
+- A 16-item RAM mailbox hands work to a FreeRTOS task.  Each sensor has a separate 32-event NVS journal, a high sequence number and a 64-sequence duplicate window.  Four times 32 is a design limit.  Verify available NVS space, power-loss recovery and wear on the actual build.  Whole-journal writes suit this small bench trial.  High-rate recordings need a different storage and endurance test.
+- Retain unseen older sequences within 63 of the maximum if their UTC does not exceed the newest UTC.  Keep their original times and preserve the last known state.  Flag older history for provider review when it reaches the head, since an old status may change the provider's current state.  Duplicate, too-old, inconsistent-time and full-queue messages do not advance the high sequence.
+- Keys, IDs, slot order and dry-run/live mode are checked on reboot.  Add rows only at the end.  A legacy `journal-v1`, slot removal, reassignment or mode mismatch stops intake.  Leave the original data intact for reconciliation.  This trial has no migration or manual replay UI.
+- The default offline build does no provider work and keeps its records.  For the future HTTPS trial, each POST must first have a durable in-flight marker.  Only HTTP 201 removes that head.  A different response, lost reply or reset during submission blocks automatic retry for that sensor.  Other peers can still progress.  If flash fails, investigate before resuming.
+- Neither receipt over LoRa nor a queue insertion proves provider acceptance.  The Heltec sensor handler sends no text ACK.  Busy mailboxes, full journals or failed writes can still lose incoming data.  Explicit durable receipts and sender retries, credential renewal, operator recovery, scheduled low-power Wi-Fi, field administration and a large outage queue remain open.  Retain normal physical trap inspections.
+- Do not enable live submission without provider approval, test sensor association, credential handling and a separate clean test device.  The compile-only HTTPS path uses the existing TLS-validated `POST /sensorRecords`.  Keep credentials and generated binaries private.  The [Groundtruth reference](https://github.com/Groundtruth/sensor-trap-application) is useful for provider onboarding.
+
+## Verification record
+
+The [30 December build](https://github.com/TheReverendCard/NZRTAudioBatMonitor/actions/runs/52652070624) passed at [32bc972](https://github.com/TheReverendCard/NZRTAudioBatMonitor/commit/32bc972de84809d5efb2fb2b3f613edac8ba814a).  Both gateway targets passed the C++ tests and compiled in offline and HTTPS configurations with no credentials.  The C++ tests also passed locally under MSVC.  Both installers passed their dry runs against clean pinned checkouts and refused reinstallation over the generated files.  The checkout used for each board was separate.
+
+Hardware validation remains outstanding.  Blank bindings keep intake inactive, and a compile-only size report cannot establish usable storage, current draw or delivery.  Record results from the [bench checklist](BENCH.md) before considering a field installation.
+
+## Reproduce the checks
+
+Use a fresh pinned checkout for each target.  Run from this directory with Git, Python and PlatformIO.  The examples compile with empty bindings and leave the translator inactive.  For an actual offline sensor trial pass the same `--config <private-header>` to both preparation commands for the selected target.
 
 ```sh
-git clone --branch repeater-v1.18.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git MeshCore-bench
-python prepare.py MeshCore-bench --check
-python prepare.py MeshCore-bench
-pio run -d MeshCore-bench -e trapnz_xiao_gateway
-c++ -std=c++11 -Wall -Wextra -Werror test_core.cpp -o /tmp/trapnz-core-test
-/tmp/trapnz-core-test
+c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_core.cpp -o /tmp/trapnz-test
+/tmp/trapnz-test
+
+git clone --branch repeater-v1.18.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git MeshCore-heltec
+python prepare.py MeshCore-heltec --repeater --check
+python prepare.py MeshCore-heltec --repeater
+pio run -d MeshCore-heltec -e trapnz_heltec_gateway
+
+git clone --branch repeater-v1.18.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git MeshCore-xiao
+python prepare.py MeshCore-xiao --check
+python prepare.py MeshCore-xiao
+pio run -d MeshCore-xiao -e trapnz_xiao_gateway
 ```
 
-Use a separate fresh pinned checkout for each local config, optionally
-passing `--config /secure/location/GatewayConfig.local.h` to prepare.py.
-Keep that checkout and config private; do not commit the generated files
-there. The overlay checks the exact MeshCore revision and application
-anchors. Upstream code retains its MIT licence; the independent overlay is
-GPL-3.0-only.
-
-Before using a live test installation: verify paired vs unpaired sender
-reception with two spare radios; check original timestamps after Wi-Fi loss,
-power cycle and recovery; check repeated/out-of-order events; then verify
-one explicit test record and the resulting status or notification in Trap.NZ.
-Use bench hardware, not the running bat monitor or public repeater.
-
-References: [Upstream MeshCore companion](https://github.com/meshcore-dev/MeshCore/tree/81dbae592ffad40b4212bc0b37e82b38da08f4bc/examples/companion_radio),
-[Trap.NZ API](https://api2.trap.nz/docs),
-[Groundtruth provider authentication reference](https://github.com/Groundtruth/sensor-trap-application).
+The [workflow](../../.github/workflows/meshcore-trapnz.yml) tests the portable core and builds each variant in offline and HTTPS modes with empty credentials.  These checks do not exercise flash, RF or a provider account.  The overlay is GPL-3.0-only.  Upstream MeshCore retains its MIT licence.
