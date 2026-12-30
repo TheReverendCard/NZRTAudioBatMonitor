@@ -40,7 +40,7 @@ class ProvisionTests(unittest.TestCase):
     def test_sequence_and_ca_chunks(self):
         steps = p.commands(self.args)
         self.link.read_until.side_effect = [
-            b"boot\r\n", b"  -> SITE OK D5-", b"01\r\n",
+            b"boot\r\n", b"  -> SITE OK D5-", b"01-r3\r\n",
             *([b"SITE OK\n"] * (len(steps) - 1)), b"  -> SITE OK saved reboot\r\n",
         ]
         p.provision(self.link, steps)
@@ -59,7 +59,7 @@ class ProvisionTests(unittest.TestCase):
         self.context.load_verify_locations.assert_called_once_with(cadata=self.ca)
 
     def test_refuse_wrong_device_echo_error_or_timeout(self):
-        for response in (b"SITE OK D5-02\n", b"site version\r\n", b"SITE ERR bad\n"):
+        for response in (b"SITE OK D5-01\n", b"SITE OK D5-02\n", b"site version\r\n", b"SITE ERR bad\n"):
             self.sent.clear()
             self.link.read_until.return_value = response
             with self.assertRaises(p.ProvisionError):
@@ -70,11 +70,11 @@ class ProvisionTests(unittest.TestCase):
                 p.provision(self.link, p.commands(self.args))
 
     def test_staging_error_and_unconfirmed_commit(self):
-        self.link.read_until.side_effect = [b"SITE OK D5-01\n", b"SITE ERR fail\n"]
+        self.link.read_until.side_effect = [b"SITE OK D5-01-r3\n", b"SITE ERR fail\n"]
         with self.assertRaises(p.ProvisionError):
             p.provision(self.link, p.commands(self.args))
         self.assertEqual(self.sent[-1], b"site begin\r")
-        self.link.read_until.side_effect = [b"SITE OK D5-01\n", b"SITE OK\n"]
+        self.link.read_until.side_effect = [b"SITE OK D5-01-r3\n", b"SITE OK\n"]
         with self.assertRaises(p.ProvisionError):
             p.provision(self.link, ["site commit"])
 
@@ -113,7 +113,7 @@ class ProvisionTests(unittest.TestCase):
     def test_no_secret_logging(self):
         port = MagicMock()
         port.Serial.return_value.__enter__.return_value = self.link
-        self.link.read_until.side_effect = [b"SITE OK D5-01\n", b"SITE OK\n",
+        self.link.read_until.side_effect = [b"SITE OK D5-01-r3\n", b"SITE OK\n",
                                             b"SITE ERR " + self.token.encode() + b"\n"]
         output = io.StringIO()
         with patch.dict("sys.modules", {"serial": port}), patch.object(p.time, "sleep"), \

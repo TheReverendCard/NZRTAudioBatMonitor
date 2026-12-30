@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Provision a D5-01 over trusted local USB using Python 3.10+ and pyserial.
+"""Provision a D5-01-r3 over trusted local USB using Python 3.10+ and pyserial.
 
 Use --config-dir for the receiver directory containing ca.pem and token.txt.
 Without --wifi-file both values are prompted privately.  A UTF-8 Wi-Fi file
@@ -120,12 +120,12 @@ def request(link, command, expected=None):
             if expected and reply != expected:
                 raise ProvisionError("Unexpected firmware version or save reply.")
             return
-    raise ProvisionError("Timed out waiting for a D5-01 reply.")
+    raise ProvisionError("Timed out waiting for a D5-01-r3 reply.")
 
 
 def provision(link, steps):
     link.reset_input_buffer()
-    request(link, "site version", b"SITE OK D5-01")
+    request(link, "site version", b"SITE OK D5-01-r3")
     for step in steps:
         request(link, step, b"SITE OK saved reboot" if step == "site commit" else None)
 

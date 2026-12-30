@@ -21,10 +21,15 @@ def repeater_edits(changes, mesh, setup):
     # No remote login with the well-known fallback if preferences were lost.
     loaded = "  _cli.loadPrefs(_fs);"
     edit(changes, mesh, loaded, loaded + """
-  if (strcmp(_prefs.password, ADMIN_PASSWORD) == 0) {
-    _prefs.password[0] = 0;
-    Serial.println("D5-01: set a non-default administrator password locally");
+  if (!_prefs.password[0] || strcmp(_prefs.password, ADMIN_PASSWORD) == 0) {
+    Serial.println("D5-01-r3: set a non-default administrator password locally");
   }""")
+    # Keep existing key-based ACL logins. Reject empty and factory passwords
+    # at every password-based admin login, including after a settings change.
+    edit(changes, mesh,
+         "    if (strcmp((char *)data, _prefs.password) == 0) { // check for valid admin password",
+         """    if (_prefs.password[0] && strcmp(_prefs.password, ADMIN_PASSWORD) != 0 &&
+        strcmp((char *)data, _prefs.password) == 0) { // check for valid admin password""")
     peer = "  ClientInfo* client = acl.getClientByIdx(i);"
     edit(changes, mesh, peer, peer + """
   // MeshCore verified this DM. Exclude shared logins, admin commands and group data.

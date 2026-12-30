@@ -1,12 +1,12 @@
-# D5-01 for a configured Heltec V3 repeater
+# D5-01-r3 for a configured Heltec V3 repeater
 
-**Experimental upgrade only.**  Hardware validation is outstanding.  Keep the working repeater and phone companion unchanged until the checks below are possible.  This is a separate target from the v1.18 bench profiles.  The firmware adds a local store-and-forward service to [MeshCore repeater v1.19.0](https://github.com/meshcore-dev/MeshCore/tree/a2921870ce519bc05db29e1a8aa6d717ba19624c).  It leaves the upstream forwarding, radio preferences, identity, ACL and administrator commands in place.  It refuses to format SPIFFS or generate a replacement identity if loading fails.  A missing or stock default admin password requires local attention.  Existing ACL permissions still matter.
+**Experimental upgrade only.**  Use r3.  Discard earlier D5-01 builds because the admin password check has changed.  Hardware validation is outstanding.  Keep the working repeater and phone companion unchanged until the checks below are possible.  This is a separate target from the v1.18 bench profiles.  The firmware adds a local store-and-forward service to [MeshCore repeater v1.19.0](https://github.com/meshcore-dev/MeshCore/tree/a2921870ce519bc05db29e1a8aa6d717ba19624c).  It leaves the upstream forwarding, radio preferences, identity, ACL and administrator commands in place.  It refuses to format SPIFFS or generate a replacement identity if loading fails.  A missing or stock default admin password requires local attention.  Existing ACL permissions still matter.
 
 ## Before the first update
 
 1. Confirm the board is running the Heltec WiFi LoRa 32 V3 repeater build and that its flash layout and free OTA slot match the build.  Verify a unique admin password and successful phone login.  Record the public key, radio settings, clock, route and forwarding state.  Make a private backup of the device and settings, including identity.  Keep USB recovery and the exact original firmware available.  No automatic rollback is promised.
 2. Arrange a second sender identity with its own key pair for synthetic events.  Keep the working administrator identity intact.  Do not grant a sensor admin rights or change your administrator to read-only.  The phone companion stays on its normal firmware.
-3. Use the D5-01-Heltec-V3-OTA archive from a successful workflow.  Check SOURCE.txt against the intended commit and compare SHA256SUMS with the build log.  Use only D5-01-Heltec-V3-OTA.bin for an application update.  Never feed a merged image to OTA.  This is unsuitable for a blank board.
+3. Use the D5-01-r3-Heltec-V3-OTA archive from a successful workflow.  Check SOURCE.txt against the intended commit and compare SHA256SUMS with the build log.  Use only D5-01-r3-Heltec-V3-OTA.bin for an application update.  Never feed a merged image to OTA.  This is unsuitable for a blank board.
 4. The installed firmware controls the first update.  Follow the [upstream ESP32 OTA guide](https://blog.meshcore.io/2026/04/01/esp-ota-update) in a controlled location.  Treat stock Wi-Fi as potentially open.  Use stable power and verify the device identity before uploading.  Preserve the existing partition table, NVS and SPIFFS.  Do not erase the board.  After reboot, verify the original public key, saved radio settings, forwarding, admin access and clock before provisioning.  Stop if anything changed unexpectedly.
 
 ## Prepare the local receiver
@@ -27,7 +27,7 @@ Setup creates a private CA certificate, a three-year server certificate, server 
 
 ## Configure once over local USB
 
-Use a trusted terminal at 115200 baud, carriage return, with logging and local echo off.  Confirm `site version` returns `SITE OK D5-01`.  Privately record the two independent keys from `site ota-key` (Wi-Fi) and `site upload-key` (web login).  Keep them out of logs.  Close the serial terminal.  The USB tool will prompt privately for SSID and Wi-Fi password.  Alternatively supply `--wifi-file` with a path to an existing private UTF-8 file containing exactly two lines, SSID then password, optionally labelled SSID= and Password=.  Never supply the MeshCore admin password to this tool.
+Use a trusted terminal at 115200 baud, carriage return, with logging and local echo off.  Confirm `site version` returns `SITE OK D5-01-r3`.  Privately record the two independent keys from `site ota-key` (Wi-Fi) and `site upload-key` (web login).  Keep them out of logs.  Close the serial terminal.  The USB tool will prompt privately for SSID and Wi-Fi password.  Alternatively supply `--wifi-file` with a path to an existing private UTF-8 file containing exactly two lines, SSID then password, optionally labelled SSID= and Password=.  Never supply the MeshCore admin password to this tool.
 
 In another PowerShell window in the same directory use the same root and IP values.
 

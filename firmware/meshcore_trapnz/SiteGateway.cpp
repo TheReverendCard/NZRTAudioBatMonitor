@@ -171,12 +171,12 @@ void trapGatewayBegin() {
   if (!mutex || nvs_open("d501",NVS_READWRITE,&storeHandle)!=ESP_OK) return;
   if (!prepareKey("ap",otaKey) || !prepareKey("upload",uploadKey) || !strcmp(otaKey,uploadKey)) {
     otaKey[0]=uploadKey[0]=0;
-    Serial.println("D5-01 OTA keys unavailable");
+    Serial.println("D5-01-r3 OTA keys unavailable");
   }
   ReadResult result=loadItem("cfg",cfg);
   if (result==MISSING) {
     writable=true;
-    Serial.println("D5-01 waiting for USB configuration");
+    Serial.println("D5-01-r3 waiting for USB configuration");
     return;
   }
   if (result!=GOOD || !valid(cfg,peers)) return;
@@ -213,7 +213,7 @@ void sitePoll() {
   }
   if (expired) {
     // Resume normal repeating and delivery with a fresh Wi-Fi stack.
-    Serial.println("D5-01 OTA session expired");
+    Serial.println("D5-01-r3 OTA session expired");
     ESP.restart();
     return;
   }
@@ -258,7 +258,7 @@ void siteCommand(char *command, char *reply, size_t n) {
   snprintf(reply,n,"SITE ERR");
   if (strncmp(command,"site ",5)) return;
   char *s=command+5;
-  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01"); return; }
+  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r3"); return; }
   if (!mutex) return;
   Guard lock;
   if (!strcmp(s,"status")) {
