@@ -65,7 +65,7 @@ A proposed second audio stream could identify birds while keeping the validated 
 
 ## Development notes
 
-- [V1 recording recovery and optional acoustic notification trial](docs/2026-12-31-v1-recovery-and-meshcore.md)
+- [V1 recording recovery, V2 recogniser trial and MeshCore bench plan](docs/2026-12-31-v1-recovery-and-meshcore.md)
 - [Preferred browser setup for changing an existing MeshCore gateway receiver](firmware/meshcore_trapnz/browser/README.md) · experimental
 - [Proposed Trap.NZ and MeshCore integration for sleeping trap nodes](docs/TRAPNZ_MESHCORE.md)
 - [Pixel 6 Pro implementation and field plan](docs/P6P_PLAN.md)

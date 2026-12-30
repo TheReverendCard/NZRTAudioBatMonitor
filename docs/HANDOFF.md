@@ -196,6 +196,6 @@ Documented the proposed trap-node heartbeat with an early post-wake ESP32-S3 chi
 
 ## 31 December 2026 · V1 service visit and gateway administration
 
-[Recover V1 recordings before the radio trial](2026-12-31-v1-recovery-and-meshcore.md).  Confirm the deployed build, radio and pinout.  Keep the recording repair deployable with the sender off.  The existing r6 receiver and encoder support a separate acoustic activity alert.  A live V1 transmitter is still pending.  Preserve the WAV and BatDaily paths.
+[V1 service and V2 trial plan](2026-12-31-v1-recovery-and-meshcore.md).  The deployed V1 has no LoRa radio.  Keep recovery and the recording repair separate.  Start V2 evaluation on saved clips, then run a candidate in shadow mode with existing WAV capture and delivery intact.  Confirm V2 hardware and firmware before any radio test.  Prove private BA1 delivery independently with a dedicated sender and compatible gateway.  The r6 receiver and encoder are available.  No live recorder transmitter has been validated.
 
 The first site confirmed authenticated r5 migration to a NAS via the manual phone sequence, with an empty queue.  Synthetic notification trials passed separately.  For future receiver changes use the [browser workflow](../firmware/meshcore_trapnz/browser/README.md) first on a bench.  Tested with simulated Bluetooth only.  Keep the app fallback and separate human confirmation.  First setup and peer enrolment still use USB.
