@@ -15,6 +15,15 @@ inline uint32_t interval(int64_t elapsed,double correction,uint32_t &worstPpb,ui
   // Grow by at most 2x per successful observation; shrink immediately.
   return result>previous*2?previous*2:result;
 }
+// Reserve a guard check even after daytime sync failures.
+inline bool guardSync(int64_t now,int64_t start,int64_t guard,int64_t attempted,
+                      int64_t lastSync,bool lastOK) {
+  return now>=start-guard && start-now>45 && attempted!=start &&
+         (!lastOK || now-lastSync>=60);
+}
+inline bool needsMorningSync(int64_t end,int64_t lastMorning) {
+  return end!=lastMorning;
+}
 inline int64_t attemptAt(int64_t now,int64_t due,int64_t lastAttempt,bool lastOK,
                          uint32_t attempts,bool sameDay) {
   if(!lastOK && sameDay && attempts>=3)return now+86400;

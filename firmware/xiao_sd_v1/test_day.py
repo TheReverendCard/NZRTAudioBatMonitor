@@ -33,13 +33,16 @@ constexpr int MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2;
 bool low=false;
 void *heap_caps_realloc(void *p,size_t n,int){return low?nullptr:realloc(p,n);}
 #include "DeliveryPlan.h"
+#include "ClockPolicy.h"
+#include "SleepPolicy.h"
 int now=50;
 time_t stub_time(void*) {return now;}
 uint64_t esp_timer_get_time(){return 1000000ULL*now;}
 void delay(int){}
 struct{template<class... A> void printf(A...){} void println(const char*){}} Serial;
 struct{uint64_t getEfuseMac(){return 0x123456789abcULL;}} ESP;
-struct{int status(){return WL_CONNECTED;}} WiFi;
+int linkState=WL_CONNECTED;
+struct{int status(){return linkState;}} WiFi;
 std::map<string,string> disk;
 std::set<string> dirs;
 struct Handle { string path; size_t off; };
@@ -88,22 +91,27 @@ ssize_t stub_read(int id,void *p,size_t n){
  memcpy(p,data.data()+h.off,len);h.off+=len;return len;
 }
 std::vector<string> posts;
-int duration=0;
+int duration=0,offline=0,activityPosts=0;
 namespace Resilience {
 uint8_t ioScratch[4096];
 uint32_t fnv(const uint8_t *p,size_t n){uint32_t h=2166136261U;while(n--)h=(h^*p++)*16777619U;return h;}
-bool post(const char *url,const char*,const char *file,const uint8_t*,size_t,uint32_t,bool=false,int64_t=0,uint32_t=0){
+bool post(const char *url,const char*,const char *file,const uint8_t*,size_t,uint32_t,bool=false,int64_t=0,uint32_t=0,int *code=nullptr){
+ if(code)*code=offline?offline:200;
+ if(strcmp(url,"clip"))activityPosts++;
  if(!strcmp(url,"clip")){
   if(firstOpens<0)firstOpens=opens;
   posts.push_back(file); now+=duration;
  }
- return !failPost.size()||string(file).find(failPost)==string::npos;
+ if(offline)return false;
+ if(failPost.size() && string(file).find(failPost)!=string::npos){if(code)*code=409;return false;}
+ return true;
 }
 }
 '''
 tests=r'''
 using namespace DayDelivery;
 void reset(){
+ offline=activityPosts=0;linkState=WL_CONNECTED;
  disk.clear();dirs={"/sd"}; posts.clear(); opens=0;firstOpens=-1;
  failWrite=failPost=""; low=false; now=50; duration=0;assert(handles.empty());
 }
@@ -160,6 +168,59 @@ int main(){
  assert(!disk.count(old+"/.delivery_complete_v1"));
  assert(run(true).sent==1);
  reset();add(old,3);assert(!run(false,50).sent && posts.empty());
+ reset();
+ for(int i=0;i<1844;++i)add(old,i,i<1011);
+ for(int i=0;i<98;++i)add("/sd/night_20261228T072000Z_01010101",i);
+ for(int i=0;i<233;++i)add("/sd/night_20261229T072000Z_02020202",i);
+ for(int i=0;i<274;++i)add(fresh,i);
+ offline=-1;t=run(false);
+ assert(t.sent==0 && posts.size()==3 && posts[0].find("night_20261230")!=string::npos);
+ posts.clear();offline=0;t=run(true);
+ assert(t.sent==1438 && t.done==4 && t.acked==2449);
+ assert(posts[274].find("night_20261229")!=string::npos && posts[507].find("night_20261228")!=string::npos);
+ assert(posts[605].find("night_20261227")!=string::npos);
+ posts.clear();assert(run(true).sent==0 && posts.empty());
+ puts("PASS four nights, outage, 2449 WAVs, 1011 prior ACKs, 1438 delivered, zero repeats");
+ for(int error : {-1,429,502,503,504}){
+   reset();for(int i=0;i<12;i++)add(fresh,i);
+   offline=error;t=run(false);
+   assert(t.sent==0 && t.failed==3 && posts.size()==3 && !strcmp(t.stop,"receiver_unavailable"));
+   assert(!disk.count(fresh+"/.delivery_complete_v1"));
+   posts.clear();offline=0;assert(run(true).sent==12 && posts.size()==12 && !run(true).sent);
+ }
+ reset();for(int i=0;i<6;i++){a=add(old,i,true);disk.erase(a+".activity.acked");}
+ offline=-1;t=run(false);assert(posts.empty() && activityPosts==3 && t.pending);
+ offline=0;assert(!run(true).sent && posts.empty() && activityPosts==9);
+ reset();for(int i=0;i<6;i++)add(fresh,i);
+ failPost="_0000";assert(!run(false).sent && posts.size()==6); // individual 409s do not end the scan
+ failPost="";assert(run(true).sent==6);
+ reset();for(int i=0;i<7;i++)add(old,i);
+ linkState=-1;offline=-1;t=run(false);
+ assert(!strcmp(t.stop,"wifi_disconnected") && posts.size()==1 && t.failed==1);
+ linkState=WL_CONNECTED;offline=0;assert(run(true).sent==7);
+ const int64_t sunrise=1800000000, start=sunrise+14*3600, stop=start-345;
+ int64_t clock=sunrise;
+ const int minutes[]={15,15,30,60,120,120};
+ for(unsigned i=0;i<6;i++){
+   auto retry=DeliveryPlan::nextAttempt(clock,stop,false,i+1,900);
+   assert(retry-clock==60*minutes[i]);
+   assert(RecorderSleep::wakeAt(clock,start,0,retry,300)==retry);
+   clock=retry;
+ }
+ assert(clock==sunrise+6*3600); // laptop can come back at midday
+ assert(DeliveryPlan::nextAttempt(clock,stop,false,0,900)==clock+900);
+ assert(DeliveryPlan::nextAttempt(clock,stop,true,0,900)==clock+86400);
+ assert(DeliveryPlan::nextAttempt(stop-900,stop,false,1,900)>start);
+ assert(RecorderSleep::wakeAt(stop-60,start,0,stop+86400,300)==start-300);
+ assert(RecorderClock::guardSync(start-300,start,300,0,start-36000,false));
+ assert(RecorderClock::guardSync(start-300,start,300,0,start-43841,true));
+ assert(!RecorderClock::guardSync(start-40,start,300,0,start-36000,false));
+ assert(!RecorderClock::guardSync(start-200,start,300,start,start-36000,false));
+ assert(!RecorderClock::guardSync(start-290,start,300,0,start-300,true));
+ assert(RecorderClock::needsMorningSync(sunrise,0));
+ assert(!RecorderClock::needsMorningSync(sunrise,sunrise));
+ assert(RecorderClock::needsMorningSync(sunrise+86433,sunrise));
+ puts("PASS receiver outages, activity-only retries, recovery, backoff, solar guard and dawn correction");
  puts("PASS recovery, priority, restart, bench isolation, activity, corruption, low RAM, retries, idle and deadline");
 }
 '''

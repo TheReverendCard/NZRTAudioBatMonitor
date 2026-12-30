@@ -8,7 +8,15 @@ s=(f/'xiao_bat_overnight.ino').read_text(encoding='utf-8-sig')
 q=(f/'DayDelivery.h').read_text(encoding='utf-8-sig')
 h=(f/'ResilientStorage.h').read_text(encoding='utf-8-sig')
 assert 'ENABLE_DAY_BULK = true' in s and 'WIFI_BACKUP_HEALTHY_SD = false' in s and 'ENABLE_WIFI_ACTIVITY_NOTICES = false' in s
-assert 'deliveryNextEpoch=0;morningSyncPending=true;' in s and 'morningSyncPending=false;syncClock()' in s
+assert 'morningSyncPending=false;' in s and 'RecorderClock::needsMorningSync(end,lastMorningBoundary)' in s
+assert 'if(RecorderClock::needsMorningSync' in s and 'DAWN_RESUME' in s
+assert 'RecorderClock::guardSync' in s and 'DeliveryPlan::nextAttempt' in s
+assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS-DELIVERY_DRAIN_SECONDS' in s
+assert 'deliveryNoProgress>=3' not in s and 'if(syncClock())noonSyncAttempts=0;' in s
+deliver=s[s.index('bool runDayDelivery(bool bench,time_t deadline) {'):s.index('void deliveryTest(){')]
+assert 'uploadJournal()' not in deliver and 'time(nullptr)<deadline && WiFi.status()==WL_CONNECTED' in deliver
+assert 'postJournalConnected()' in deliver and 'receiver_unavailable' in deliver
+assert 'XiaoSD-1.0.12' in h and 'Xiao SD v1.0.12 STATUS' in s
 assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DAY_DELIVERY_RETRY_SECONDS' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
@@ -37,4 +45,4 @@ assert 'files.receiptHint(leaf)' in q and 'clean && !expired() && reconcile(dir,
 assert 'lastProgress=esp_timer_get_time();' in q and 't.stop="no_progress"' in q
 assert 't.stop="cutoff"' in q
 assert 'totals.pending && !totals.failed && totals.sent' in s and 'time(nullptr)<deadline);' in s
-print('V1.0.11 source invariants PASS (not hardware or transport qualification)')
+print('V1.0.12 source invariants PASS (not hardware or transport qualification)')

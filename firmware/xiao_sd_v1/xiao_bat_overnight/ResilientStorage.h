@@ -161,7 +161,8 @@ inline bool connect(const char *ssid,const char *password) {
   while(WiFi.status()!=WL_CONNECTED && millis()-start<8000)delay(50);
   return WiFi.status()==WL_CONNECTED;
 }
-inline bool post(const char *url,const char *token,const char *name,const uint8_t *data,size_t n,uint32_t hash,bool captureValid=true,int64_t startUtcUs=0,uint32_t sampleRate=192000) {
+inline bool post(const char *url,const char *token,const char *name,const uint8_t *data,size_t n,uint32_t hash,bool captureValid=true,int64_t startUtcUs=0,uint32_t sampleRate=192000,int *responseCode=nullptr) {
+  if(responseCode)*responseCode=-1;
   WiFiClient client;HTTPClient http;http.setConnectTimeout(2000);http.setTimeout(8000);
   if(!http.begin(client,url))return false;
   char h[12];snprintf(h,sizeof(h),"%08lx",(unsigned long)hash);
@@ -169,9 +170,10 @@ inline bool post(const char *url,const char *token,const char *name,const uint8_
   http.addHeader("X-Name",name);http.addHeader("X-FNV1a",h);
   http.addHeader("X-Capture-Valid",captureValid?"1":"0");
   http.addHeader("X-Start-UTC-Us",String((long long)startUtcUs));
-  http.addHeader("X-Firmware","XiaoSD-1.0.11");
+  http.addHeader("X-Firmware","XiaoSD-1.0.12");
   http.addHeader("X-Sample-Rate",String(sampleRate));
   int code=http.POST(const_cast<uint8_t*>(data),n);
+  if(responseCode)*responseCode=code;
   String ack=code==200?http.getString():"";http.end();ack.trim();
   return code==200 && ack==(String("OK ")+h+((strstr(url,"/clip")&&sampleRate==192000)?" 192000":""));
 }

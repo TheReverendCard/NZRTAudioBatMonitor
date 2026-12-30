@@ -1,9 +1,33 @@
 #pragma once
 // Fast daytime scheduling only. Names are hints and never proof of delivery.
 // The separate slow pass still reads acknowledgement contents and metadata.
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 namespace DeliveryPlan {
+// Keep the first two retries short. A sleeping laptop should get another
+// chance that same day, without waking the Wi-Fi radio every 15 minutes.
+inline uint32_t retrySeconds(unsigned stalled, uint32_t base) {
+  unsigned shift = stalled<3 ? 0 : (stalled<5 ? stalled-2 : 3);
+  return base << shift;
+}
+inline int64_t nextAttempt(int64_t now, int64_t cutoff, bool complete,
+                           unsigned stalled, uint32_t base) {
+  if(complete) return now+86400;
+  const int64_t next=now+retrySeconds(stalled,base);
+  return next<cutoff ? next : now+86400; // sunrise resets pending work
+}
+// An isolated bad file (409, malformed ACK, etc.) must not prevent the
+// next good file from being sent. A receiver outage is different.
+struct Outage {
+  unsigned consecutive=0;
+  bool observe(int code) {
+    if(code<=0 || code==429 || code==502 || code==503 || code==504)
+      ++consecutive;
+    else consecutive=0;
+    return consecutive>=3;
+  }
+};
 constexpr unsigned NIGHT_FOLDER_CLIPS = 128;
 inline bool rotate(const char *folder,unsigned sequence) {
   return sequence!=0 && sequence%NIGHT_FOLDER_CLIPS==0 && !strncmp(folder,"/night_",7);

@@ -41,8 +41,8 @@ inline void receiptText(char *b,size_t n,uint32_t bytes,uint32_t hash){snprintf(
 // the current WAV size as well. Corrupted or missing markers are retried.
 inline bool hasReceipt(const char *wav,const char *ack){char b[140],expected[140],extra;unsigned bytes;unsigned long hash;struct stat st;if(!textRead(ack,b,sizeof(b))||sscanf(b,"XSD_ACK1 %u %lx %c",&bytes,&hash,&extra)!=2||!bytes||::stat(wav,&st)!=0||st.st_size!=off_t(bytes+44))return false;char side[240];Meta m;if(addSuffix(side,sizeof(side),wav,".upload")&&readMeta(side,m)&&(m.bytes!=bytes||m.hash!=uint32_t(hash)))return false;receiptText(expected,sizeof(expected),bytes,uint32_t(hash));return !strcmp(b,expected);}
 inline bool makeName(char *out,size_t n,const char *wav){const char *rel=!strncmp(wav,"/sd/",4)?wav+4:wav;int k=snprintf(out,n,"%012llx_%s",(unsigned long long)ESP.getEfuseMac(),rel);if(k<0||size_t(k)>=n)return false;for(char *c=out;*c;c++)if(*c=='/')*c='_';return true;}
-inline bool activity(const char *url,const char *token,const char *wav,const Meta &m){char name[220],body[420];if(!makeName(name,sizeof(name),wav)||strlen(name)+13>=sizeof(name))return false;int n=snprintf(body,sizeof(body),"ACTIVITY_V1 device_id=%012llx start_utc_us=%lld duration_s=%.6f score_rms=%.3f threshold_rms=%.3f capture_valid=%d storage=SD_VERIFIED kind=event file=%s\n",(unsigned long long)ESP.getEfuseMac(),(long long)m.utc,double(m.bytes)/(m.rate*2),double(m.score),double(m.threshold),m.valid,name);if(n<=0||n>=int(sizeof(body)))return false;strcat(name,".activity.txt");return Resilience::post(url,token,name,(const uint8_t*)body,n,Resilience::fnv((const uint8_t*)body,n));}
-inline bool deliverActivity(const char *url,const char *token,const char *wav,const Meta &meta,bool bench){if(bench||!isEvent(wav)||!meta.valid)return true;char p[240];if(!addSuffix(p,sizeof(p),wav,".activity.acked"))return false;if(exactText(p,ACTIVITY_ACK))return true;return activity(url,token,wav,meta)&&atomicText(p,ACTIVITY_ACK);}
+inline bool activity(const char *url,const char *token,const char *wav,const Meta &m,int *responseCode=nullptr){char name[220],body[420];if(!makeName(name,sizeof(name),wav)||strlen(name)+13>=sizeof(name))return false;int n=snprintf(body,sizeof(body),"ACTIVITY_V1 device_id=%012llx start_utc_us=%lld duration_s=%.6f score_rms=%.3f threshold_rms=%.3f capture_valid=%d storage=SD_VERIFIED kind=event file=%s\n",(unsigned long long)ESP.getEfuseMac(),(long long)m.utc,double(m.bytes)/(m.rate*2),double(m.score),double(m.threshold),m.valid,name);if(n<=0||n>=int(sizeof(body)))return false;strcat(name,".activity.txt");return Resilience::post(url,token,name,(const uint8_t*)body,n,Resilience::fnv((const uint8_t*)body,n),true,0,192000,responseCode);}
+inline bool deliverActivity(const char *url,const char *token,const char *wav,const Meta &meta,bool bench,int *code){if(bench||!isEvent(wav)||!meta.valid)return true;char p[240];if(!addSuffix(p,sizeof(p),wav,".activity.acked"))return false;if(exactText(p,ACTIVITY_ACK))return true;return activity(url,token,wav,meta,code)&&atomicText(p,ACTIVITY_ACK);}
 // Commit the folder only after a separate, read-only check. A timeout
 // preserves the pending state, even in the middle of an old weekly audit.
 inline bool reconcile(const char *dir,bool bench,time_t deadline, unsigned &verified, uint64_t &lastProgress) {
@@ -110,6 +110,18 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
     if(abort)t.pending=true;
     return abort;
   };
+  DeliveryPlan::Outage outage;
+  auto observe=[&](int code){
+    if(WiFi.status()!=WL_CONNECTED){t.stop="wifi_disconnected";abort=true;}
+    else if(outage.observe(code)){t.stop="receiver_unavailable";abort=true;}
+    if(abort)t.pending=true;
+  };
+  auto notify=[&](const char *wav,const Meta &meta){
+    int code=1; // unchanged if there was no HTTP operation
+    bool ok=deliverActivity(journalUrl,token,wav,meta,bench,&code);
+    if(code!=1)observe(code);
+    return ok;
+  };
   auto deliver=[&](const char *dir,const char *leaf)->bool {
     char wav[220],ack[240],side[240];
     if(!makePath(wav,sizeof(wav),dir,leaf) || !addSuffix(ack,sizeof(ack),wav,".acked") ||
@@ -118,7 +130,7 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
       Meta saved;
       if(!readMeta(side,saved))return true;
       if(expired())return false;
-      return deliverActivity(journalUrl,token,wav,saved,bench);
+      return notify(wav,saved);
     }
     Meta disk,meta;
     if(!loadWav(wav,pcm,cap,disk)){Serial.printf("DAY_DELIVERY WAV_ERROR %s\n",wav);return false;}
@@ -133,9 +145,11 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
     }
     char nameOut[220];
     if(!makeName(nameOut,sizeof(nameOut),wav)||expired())return false;
-    if(!Resilience::post(clipUrl,token,nameOut,pcm,meta.bytes,meta.hash,!bench&&meta.valid,meta.utc,meta.rate)){
+    int code=-1;
+    bool received=Resilience::post(clipUrl,token,nameOut,pcm,meta.bytes,meta.hash,!bench&&meta.valid,meta.utc,meta.rate,&code);
+    observe(code);
+    if(!received){
       Serial.printf("DAY_DELIVERY NO_ACK %s\n",wav);
-      if(WiFi.status()!=WL_CONNECTED){t.stop="wifi_disconnected";abort=true;}
       return false;
     }
     char receipt[140];receiptText(receipt,sizeof(receipt),meta.bytes,meta.hash);
@@ -145,7 +159,7 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
     lastProgress=esp_timer_get_time();
     Serial.printf("DAY_DELIVERY ACK %s bytes=%u\n",wav,meta.bytes);
     if(!bench && isEvent(wav) && meta.valid && expired())return false;
-    if(!deliverActivity(journalUrl,token,wav,meta,bench)){
+    if(!notify(wav,meta)){
       Serial.printf("DAY_DELIVERY ACTIVITY_NO_ACK %s\n",wav);return false;
     }
     delay(1);
@@ -175,7 +189,7 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
             const char *leaf=files.items[j].value;
             if(!suffix(leaf,".wav") || files.receiptHint(leaf))continue;
             if(!deliver(dir,leaf)){
-              if(!abort || !strcmp(t.stop,"wifi_disconnected"))t.failed++;
+              if(!abort || !strcmp(t.stop,"wifi_disconnected") || !strcmp(t.stop,"receiver_unavailable"))t.failed++;
               t.pending=true;
               if(!deferRepairs && (failedFolders.count>=32 || !failedFolders.add(folders.items[i].value) ||
                                    !failedLeaves.add(leaf)))deferRepairs=true;
@@ -228,7 +242,7 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
         }
       }
       if(retryLater){clean=false;continue;}
-      if(!deliver(dir,f->d_name)){clean=false;if(!abort || !strcmp(t.stop,"wifi_disconnected"))t.failed++;}
+      if(!deliver(dir,f->d_name)){clean=false;if(!abort || !strcmp(t.stop,"wifi_disconnected") || !strcmp(t.stop,"receiver_unavailable"))t.failed++;}
     }
     if(::closedir(session)!=0){clean=false;t.failed++;}
     if(clean && !expired() && reconcile(dir,bench,deadline,t.acked,lastProgress)){
