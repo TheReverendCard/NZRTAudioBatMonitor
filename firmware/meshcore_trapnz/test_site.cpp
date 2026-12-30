@@ -10,6 +10,13 @@ static bool apply(Config &c, std::string cmd) {
 }
 
 int main() {
+  Maintenance window={};
+  assert(!window.chunk(1) && !window.expired(600000));
+  window.active=true;
+  window.last=UINT32_MAX-1000;
+  assert(window.chunk(1000));
+  assert(!window.expired(600999) && window.expired(601000));
+  assert(!window.chunk(601001));
   assert(privateIP("192.168.1.2") && privateIP("10.0.0.1") && privateIP("172.31.255.255"));
   assert(!privateIP("172.32.0.1") && !privateIP("192.168.0.1234") && !privateIP("10.3.2"));
   assert(!privateIP("10.0.0.01") && !privateIP("10.0.0.1/") && !privateIP("0.0.0.0"));

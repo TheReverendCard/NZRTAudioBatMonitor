@@ -9,6 +9,8 @@ void trapGatewayStatus();
 #include <stddef.h>
 void siteCommand(char* command, char* reply, size_t size);
 const char* siteOtaPassword();
+const char* siteUploadPassword();
+bool siteOtaChunk();
 bool siteStartOta();
 bool siteBusy();
 void sitePoll();

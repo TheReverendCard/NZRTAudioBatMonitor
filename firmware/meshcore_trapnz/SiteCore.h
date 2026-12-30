@@ -13,6 +13,20 @@ struct Config {
 };
 constexpr uint32_t Version=0x44350101;
 
+// Update mode expires after ten minutes without an authenticated upload chunk.
+struct Maintenance {
+  bool active;
+  uint32_t last;
+  bool expired(uint32_t now) const {
+    return active && uint32_t(now-last)>=600000u;
+  }
+  bool chunk(uint32_t now) {
+    if (!active || expired(now)) return false;
+    last=now;
+    return true;
+  }
+};
+
 inline bool privateIP(const char *s) {
   unsigned oct[4]={};
   for (unsigned i=0;i<4;++i) {

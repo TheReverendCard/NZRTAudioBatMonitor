@@ -90,7 +90,29 @@ def repeater_edits(changes, mesh, setup):
     edit(changes, setup, sleep, sleep + " && !siteBusy()")
 
 
-def ota_edits(changes, esp):
+def ota_edits(changes, esp, updater):
+    edit(changes, updater, "#include <AsyncElegantOTA.h>",
+         "#include <AsyncElegantOTA.h>\nextern bool siteOtaChunk();")
+    # The library authenticates each chunk before this hook. Restrict the
+    # update to the inactive application partition and refresh the idle timer.
+    edit(changes, updater, "        if (!index) {", """        if (filename == "filesystem" || !siteOtaChunk()) {
+            return request->send(403, "text/plain", "Application update unavailable");
+        }
+        if (!index) {""")
+    edit(changes, updater, '                int cmd = (filename == "filesystem") ? U_SPIFFS : U_FLASH;',
+         '                int cmd = U_FLASH;')
+    edit(changes, updater, '        response->addHeader("Access-Control-Allow-Origin", "*");', '')
+    edit(changes, esp, '  AsyncElegantOTA.begin(server);    // Start ElegantOTA',
+         '  AsyncElegantOTA.begin(server, "update", siteUploadPassword());')
+    edit(changes, esp, """  server->on("/log", HTTP_GET, [](AsyncWebServerRequest *request) {
+    request->send(SPIFFS, "/packet_log", "text/plain");
+  });""", "  // Device logs are not exposed on the update network.")
+    edit(changes, esp, '    request->send(200, "text/html", home_buf);',
+         '    request->redirect("/update");')
+    edit(changes, esp, '  sprintf(id_buf, "%s (%s)", id, getManufacturerName());',
+         '  snprintf(id_buf, sizeof id_buf, "%s (%s)", id, getManufacturerName());')
+    edit(changes, esp, """  static char home_buf[90];
+  sprintf(home_buf, "<H2>Hi! I am a MeshCore Repeater. ID: %s</H2>", id);""", "")
     # Keep upstream OTA and its normal admin/serial command. No fallback to open Wi-Fi.
     edit(changes, esp, "#include <AsyncElegantOTA.h>",
          '#include <AsyncElegantOTA.h>\n#include "../../examples/simple_repeater/Gateway.h"')
@@ -125,16 +147,17 @@ def main():
     app = root / "examples/simple_repeater"
     mesh, setup = app / "MyMesh.cpp", app / "main.cpp"
     esp = root / "src/helpers/ESP32Board.cpp"
+    updater = root / "arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp"
     changes = {app / f: (here / f).read_bytes() for f in FILES}
     for path in [*changes, app / "GatewayConfig.local.h", app / "Gateway.cpp"]:
         if path.exists() or path.is_symlink():
             raise SystemExit("Refusing to overwrite existing overlay or local configuration")
-    for path in [*changes, board, mesh, setup, esp]:
+    for path in [*changes, board, mesh, setup, esp, updater]:
         if path.resolve() != path:
             raise SystemExit(f"Refusing to follow a redirected path: {path}")
-    changes.update({p: p.read_bytes() for p in (mesh, setup, esp, board)})
+    changes.update({p: p.read_bytes() for p in (mesh, setup, esp, board, updater)})
     repeater_edits(changes, mesh, setup)
-    ota_edits(changes, esp)
+    ota_edits(changes, esp, updater)
     changes[board] += b"\n" + ENV.encode()
     if not opts.check:
         for path, content in changes.items():

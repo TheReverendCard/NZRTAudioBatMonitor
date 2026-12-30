@@ -16,10 +16,11 @@ Peer peers[MaxSensors];
 Journal journal[MaxSensors];
 const char *const slots[MaxSensors]={"j0","j1","j2","j3"};
 nvs_handle_t storeHandle;
-char otaKey[25]={};
+char otaKey[25]={}, uploadKey[25]={};
+Maintenance window={};
 TaskHandle_t worker=nullptr;
 SemaphoreHandle_t mutex=nullptr;
-bool ready=false, provisioning=false, saved=false, writable=false, maintenance=false;
+bool ready=false, provisioning=false, saved=false, writable=false;
 bool uploading=false;
 unsigned received=0, delivered=0, rejected=0, duplicates=0, failures=0;
 int lastResult=0;
@@ -43,9 +44,9 @@ template<class T> bool saveItem(const char *key, const T &value) {
   return nvs_set_blob(storeHandle,key,&value,sizeof value)==ESP_OK &&
          nvs_commit(storeHandle)==ESP_OK;
 }
-bool prepareKey() {
+bool prepareKey(const char *slot, char (&out)[25]) {
   char key[25]={};
-  const ReadResult r=loadItem("ap",key);
+  const ReadResult r=loadItem(slot,key);
   if (r==BAD) return false;
   if (r==MISSING) {
     WiFi.persistent(false);
@@ -54,11 +55,11 @@ bool prepareKey() {
     esp_fill_random(bytes,sizeof bytes);
     WiFi.mode(WIFI_OFF);
     for (unsigned i=0;i<sizeof bytes;++i) snprintf(key+2*i,3,"%02x",unsigned(bytes[i]));
-    if (!saveItem("ap",key)) return false;
+    if (!saveItem(slot,key)) return false;
   }
   if (key[24]) return false;
   for (unsigned i=0;i<24;++i) if (hexDigit(key[i])<0) return false;
-  memcpy(otaKey,key,sizeof key);
+  memcpy(out,key,sizeof key);
   return true;
 }
 bool install(unsigned i, const Journal &next) {
@@ -168,7 +169,10 @@ void clearDraft() {
 void trapGatewayBegin() {
   mutex=xSemaphoreCreateMutex();
   if (!mutex || nvs_open("d501",NVS_READWRITE,&storeHandle)!=ESP_OK) return;
-  if (!prepareKey()) Serial.println("D5-01 OTA key unavailable");
+  if (!prepareKey("ap",otaKey) || !prepareKey("upload",uploadKey) || !strcmp(otaKey,uploadKey)) {
+    otaKey[0]=uploadKey[0]=0;
+    Serial.println("D5-01 OTA keys unavailable");
+  }
   ReadResult result=loadItem("cfg",cfg);
   if (result==MISSING) {
     writable=true;
@@ -202,9 +206,20 @@ void trapGatewayReceive(const uint8_t *peer, const char *text) {
 void sitePoll() {
   if (!mutex) return;
   if (provisioning && millis()-stagedAt>60000) clearDraft();
-  if (!ready || provisioning || saved || maintenance) return;
+  bool expired=false;
+  {
+    Guard lock;
+    expired=window.expired(millis());
+  }
+  if (expired) {
+    // Resume normal repeating and delivery with a fresh Wi-Fi stack.
+    Serial.println("D5-01 OTA session expired");
+    ESP.restart();
+    return;
+  }
+  if (!ready || provisioning || saved) return;
   Guard lock;
-  if (uploading) return;
+  if (uploading || window.active) return;
   for (unsigned offset=0;offset<cfg.count;++offset) {
     const unsigned i=(cursor+offset)%cfg.count;
     if (!journal[i].count) { retryAt[i]=millis(); continue; }
@@ -219,17 +234,24 @@ void sitePoll() {
 }
 
 const char *siteOtaPassword() { return otaKey[0] ? otaKey : nullptr; }
-bool siteStartOta() {
-  if (!mutex || !siteOtaPassword()) return false;
+const char *siteUploadPassword() { return uploadKey[0] ? uploadKey : nullptr; }
+bool siteOtaChunk() {
+  if (!mutex) return false;
   Guard lock;
-  if (maintenance || uploading || provisioning || saved) return false;
-  maintenance=true;
+  return window.chunk(millis());
+}
+bool siteStartOta() {
+  if (!mutex || !siteOtaPassword() || !siteUploadPassword()) return false;
+  Guard lock;
+  if (window.active || uploading || provisioning || saved) return false;
+  window.active=true;
+  window.last=millis();
   return true;
 }
 bool siteBusy() {
   if (!mutex) return false;
   Guard lock;
-  return uploading || provisioning || maintenance;
+  return uploading || provisioning || window.active;
 }
 
 void siteCommand(char *command, char *reply, size_t n) {
@@ -244,10 +266,12 @@ void siteCommand(char *command, char *reply, size_t n) {
              saved?"reboot":ready?"ready":writable?"setup":"fault",
              unsigned(journal[0].count),unsigned(journal[1].count),
              unsigned(journal[2].count),unsigned(journal[3].count),
-             received,delivered,duplicates,rejected,failures,lastResult,int(uploading),int(maintenance));
+             received,delivered,duplicates,rejected,failures,lastResult,int(uploading),int(window.active));
   } else if (!strcmp(s,"ota-key")) {
     if (siteOtaPassword()) snprintf(reply,n,"SITE OK %s",otaKey);
-  } else if (!writable || maintenance || saved || uploading) {
+  } else if (!strcmp(s,"upload-key")) {
+    if (siteUploadPassword()) snprintf(reply,n,"SITE OK %s",uploadKey);
+  } else if (!writable || window.active || saved || uploading) {
     snprintf(reply,n,"SITE ERR unavailable");
   } else if (!strcmp(s,"begin")) {
     clearDraft();
