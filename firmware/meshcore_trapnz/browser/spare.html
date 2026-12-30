@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en-NZ"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';connect-src 'none';script-src 'sha256-@HASH@';style-src 'unsafe-inline';base-uri 'none';form-action 'none';object-src 'none'">
+<title>MeshCore · Check a spare radio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf3ef;color:#153832;font:17px/1.52 system-ui,sans-serif}
+main{width:min(92%,690px);margin:5vh auto 2rem}header{display:flex;align-items:center;justify-content:space-between;gap:16px;letter-spacing:.1em;font-size:.74rem;font-weight:730}
+.dot{width:.68rem;height:.68rem;background:#f2a843;border-radius:50%;display:inline-block;margin-right:8px}
+article{background:white;border:1px solid #c9dcd1;border-radius:20px;padding:clamp(1.2rem,4.2vw,2rem);margin:20px 0;box-shadow:0 10px 35px #183e3310}
+h1{font-size:clamp(1.9rem,6vw,2.6rem);line-height:1.15;margin:.2em 0 .45em;letter-spacing:-.04em}p{margin:0 0 1rem}
+button{background:#0b5e4f;color:white;border:0;padding:14px 20px;font:inherit;font-weight:650;cursor:pointer;border-radius:10px}
+button:focus-visible,summary:focus-visible{outline:3px solid #bf6704;outline-offset:4px}button:disabled{opacity:.5;cursor:default}button:hover:enabled{background:#08483d}
+#status{margin:1rem 0 0;font-size:.97rem;color:#465d57}.ok{color:#00644b!important}.warn{color:#9e4210!important}
+#result{margin-top:22px;border-top:1px solid #cfdfd8}dt{font-weight:650;font-size:.87rem;margin-top:14px}dd{margin:.15rem 0}
+#key{padding:12px 14px;background:#ecf5f0;font:1rem/1.5 ui-monospace,Consolas,monospace;word-break:break-all;border-radius:6px;user-select:all}
+#copy{font-size:.92rem;padding:10px 14px}footer{font-size:.87rem;color:#42645c;padding:0 .4rem}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.73rem}
+</style></head>
+<body><main>
+<header><span><i class="dot"></i>ACOUSTIC MONITORING</span><span>USB · READ ONLY</span></header>
+<article>
+<h1>Check the spare XIAO</h1>
+<p>Use the ESP32-S3 with Wio-SX1262 and its LoRa antenna attached.  This check requires MeshCore <strong>Companion USB</strong> firmware.</p>
+<p>Close the flasher or serial monitor.  Choose the spare’s USB port.  Leave the repeater and phone companion alone.</p>
+<button type="button" id="connect">Read spare radio</button>
+<p id="status" role="status" aria-live="polite">The port will close automatically after the check.</p>
+<section id="result" hidden>
+<dl><dt>Reported model</dt><dd id="model"></dd>
+<dt>Radio settings</dt><dd id="profile"></dd>
+<dt>Public key · 64 hexadecimal characters</dt><dd id="key"></dd></dl>
+<button type="button" id="copy">Copy public key</button>
+</section>
+</article>
+<footer><p>Runs locally in desktop Chrome or Edge.  No settings are saved, no peer is enrolled and no radio messages are requested.</p>
+<details><summary>MeshCore.js 1.15.1 · licence</summary><pre>@LICENSE@</pre></details></footer>
+<script type="module">@SCRIPT@</script></main></body></html>

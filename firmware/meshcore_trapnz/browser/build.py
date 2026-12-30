@@ -1,4 +1,4 @@
-"""Build a self-contained receiver setup page.  No site settings are included."""
+"""Build the receiver setup or USB spare inspection page.  No site settings are included."""
 # SPDX-License-Identifier: GPL-3.0-only
 import argparse
 import base64
@@ -30,9 +30,9 @@ PINS = {
 }
 
 
-def get_client(source):
+def get_client(source, pins=PINS):
     if source:
-        return {name: (source / name).read_bytes() for name in PINS}
+        return {name: (source / name).read_bytes() for name in pins}
     url = "https://codeload.github.com/meshcore-dev/meshcore.js/zip/" + REVISION
     with urlopen(url, timeout=40) as req:
         data = req.read(8000001)
@@ -40,7 +40,7 @@ def get_client(source):
         raise ValueError("Unexpected MeshCore.js archive size")
     with ZipFile(io.BytesIO(data)) as archive:
         files = {}
-        for name in PINS:
+        for name in pins:
             info = archive.getinfo("meshcore.js-" + REVISION + "/" + name)
             if info.file_size > 500000:
                 raise ValueError("Unexpected module size")
@@ -48,15 +48,24 @@ def get_client(source):
         return files
 
 
-def assemble(files):
+SERIAL_PINS = {k: v for k, v in PINS.items() if not k.endswith("web_ble_connection.js")}
+SERIAL_PINS.update({
+    "src/connection/serial_connection.js": "f2d344e24df4eb0a67e610ccb4d7b36a6c091d931f991d8e15dceef7770ffbf7",
+    "src/connection/web_serial_connection.js": "8f5b96622f6db11ebff43993cd77a5bc1a5a8f7734939d099a69bb4f0e0f68c6",
+})
+
+
+def assemble(files, spare=False):
+    pins = SERIAL_PINS if spare else PINS
+    modules = ("spare.mjs",) if spare else ("flow.mjs","radio.mjs","ui.mjs")
     chunks = []
-    for name, expected in PINS.items():
+    for name, expected in pins.items():
         raw = files[name].replace(b"\r\n", b"\n").rstrip(b"\n") + b"\n"
         if hashlib.sha256(raw).hexdigest() != expected:
             raise ValueError("MeshCore.js version mismatch: " + name)
         if name != "LICENSE":
             chunks.append(raw.decode("utf-8"))
-    chunks += [(ROOT / f).read_text(encoding="utf-8") for f in ("flow.mjs","radio.mjs","ui.mjs")]
+    chunks += [(ROOT / f).read_text(encoding="utf-8") for f in modules]
     # All pinned modules use named declarations and simple one-line imports.
     # Keep them module-scoped, with no runtime dependency on an external site.
     script = "\n".join(chunks)
@@ -69,7 +78,7 @@ def assemble(files):
     if ".isVerified(" in script or re.search(r'</script|\bimport\s*\(|^(?:export|import)\s', review, re.I|re.M):
         raise ValueError("Review module format")
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    page = (ROOT / "page.html").read_text(encoding="utf-8")
+    page = (ROOT / ("spare.html" if spare else "page.html")).read_text(encoding="utf-8")
     return (page.replace("@HASH@", digest)
             .replace("@LICENSE@", html.escape(files["LICENSE"].decode("utf-8")))
             .replace("@SCRIPT@", script))
@@ -78,9 +87,12 @@ def assemble(files):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Offline MeshCore.js checkout at " + REVISION)
-    parser.add_argument("--output", type=Path, default=Path("Receiver-Setup.html"))
+    parser.add_argument("--spare", action="store_true", help="Build the read-only XIAO USB companion page")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    result = assemble(get_client(args.source))
+    if args.output is None:
+        args.output = Path("Spare-XIAO.html" if args.spare else "Receiver-Setup.html")
+    result = assemble(get_client(args.source, SERIAL_PINS if args.spare else PINS), args.spare)
     if args.output.suffix.lower() != ".html":
         parser.error("Use a new .html output file")
     with args.output.open("x", encoding="utf-8", newline="\n") as out:

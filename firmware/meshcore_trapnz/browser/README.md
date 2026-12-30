@@ -37,3 +37,19 @@ node smoke.mjs Receiver-Setup.html
 ```
 
 The first suite exercises parsing, reply matching, lost acknowledgements, changed destinations, expiry, queue guards and a missing save reply.  The second drives the generated page through the real MeshCore.js frame encoder and decoder with simulated browser controls and Bluetooth.  Neither test pairs with a radio.  Before recommending unattended use, validate the browser, companion and r5/r6 gateway together on a bench, including a dropped reply and a cancelled change.
+
+## Check a spare XIAO over USB
+
+This is a separate, read-only bench tool.  It uses the same pinned [MeshCore.js](https://github.com/meshcore-dev/meshcore.js/tree/af77cb02e7e089ec0ac9258a069a8fa2457b2255) release and its Web Serial transport.  It needs neither gateway credentials nor a site configuration.
+
+```sh
+python build.py --spare
+node smoke-spare.mjs Spare-XIAO.html
+```
+
+1. Use a dedicated XIAO ESP32-S3 with the Wio-SX1262 add-on and a matching antenna attached before powering it.  Keep the administrator companion separate.  Identify the spare's own USB port.  Preserve any contents you need before changing firmware.
+2. For a new installation use [MeshCore Flasher](https://flasher.meshcore.io/) and select **Seeed Studio Xiao S3 WIO**, then **Companion USB**.  A full erase removes the old identity.  Never erase an enrolled radio for this check.  Close the flasher after installation.
+3. Open the saved `Spare-XIAO.html` in desktop Chrome or Edge.  Choose **Read spare radio**, then the USB port for the spare.  Check the reported model, compare the radio settings to the intended gateway, and retain the public key locally.  Sender and gateway identities must differ.  If the port is unavailable, close other serial clients first.
+4. The page only queries DeviceInfo and SelfInfo and then closes its port.  It does not request adverts, set radio parameters, grant permissions or send a test event.  An appropriate reported model does not establish working RF.  The source is tested with simulated serial frames.  Physical checks are still required.
+
+Before enrolling, choose a durable sensor identity.  The r6 configuration can append bindings, up to four, and cannot replace or delete one in normal setup.  Reserve a test slot only if you plan to keep it.  Follow [FIELD.md](../FIELD.md) and [BAT_ACTIVITY.md](../BAT_ACTIVITY.md) for enrolment and receiver allowlisting.  Use a distinct test ID and isolate it from research data.  Verify actual receiver storage and publication independently of the sender's local send result.
