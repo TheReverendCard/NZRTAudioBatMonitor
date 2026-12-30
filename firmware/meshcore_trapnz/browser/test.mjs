@@ -33,7 +33,27 @@ test('normalise CRLF and rebuild the exact LF certificate fingerprint',async()=>
   const expected=createHash('sha256').update('-----BEGIN CERTIFICATE-----\n'+rows.join('\n')+'\n-----END CERTIFICATE-----\n').digest('hex');
   assert.equal(p.ca,expected.slice(0,16));
   assert.deepEqual(await parsePlan(input.replaceAll('\n','\r\n')+'\r\n'),p);
-  assert.equal(active(before.replace('r5','r6')).revision,'6');
+});
+test('support r5, r6 and r7 and reject unknown revisions before staging',async()=>{
+  for (const revision of ['5','6','7']) {
+    const current=before.replace('r5','r'+revision);
+    assert.equal(active(current).revision,revision);
+  }
+  for (const revision of ['4','8','70','7-beta']) {
+    const {change,sent}=make([before.replace('r5','r'+revision)]);
+    await assert.rejects(()=>change.stage(),/Expected an active/);
+    assert.deepEqual(sent,['rx status']);
+  }
+});
+test('accept r7 through review and verify its revision after saving',async()=>{
+  const r7=text=>text.replace('D5-01-r5','D5-01-r7');
+  for (const result of [r7(after),after]) {
+    const {change}=make([...sequence.map(r7),verified,'RX saved '+p.address+' q=0',
+      'RX checking active receiver, use rx status',result]);
+    await change.stage();
+    if (result===after) await assert.rejects(()=>change.apply(),/Check the active receiver/);
+    else await change.apply();
+  }
 });
 test('reject arbitrary instructions, non-private targets and malformed or reordered lines',async()=>{
   for (const bad of [input+'\nrx apply abcdef12',input.replace('192.168','203.0'),

@@ -22,7 +22,7 @@ class DeviceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             for name in ("Arduino.h", "HTTPClient.h", "WiFi.h", "WiFiClientSecure.h",
-                         "esp_system.h", "nvs.h", "mbedtls/md.h"):
+                         "esp_system.h", "nvs.h", "SPIFFS.h", "mbedtls/md.h"):
                 header = folder / name
                 header.parent.mkdir(exist_ok=True)
                 header.touch()
@@ -50,11 +50,11 @@ class DeviceTest(unittest.TestCase):
             plan, fingerprint = provision.admin_plan(args)
             ca = provision.active_ca(root)
             token = (root / "token.txt").read_bytes()
-            for mode in ("wrong", "good", "queued", "write-failure", "unbound", "activity"):
+            for mode in ("wrong", "good", "queued", "write-failure", "unbound", "activity", "trial", "mixed"):
                 with self.subTest(mode=mode):
                     key = b"0" * 64 if mode == "wrong" else token
                     proof = receiver.probe_proof(key, b"a5" * 16, ca, args.host, args.port)
-                    steps = unbound if mode == "unbound" else usb
+                    steps = unbound if mode in ("unbound", "trial") else usb
                     data = [mode, proof.decode(), ca.decode().replace("\n", "|"), fingerprint, *steps, *plan]
                     result = subprocess.run([str(exe)], input="\n".join(data) + "\n",
                                             stdout=subprocess.PIPE, text=True, check=True, timeout=10)
@@ -150,7 +150,19 @@ uint32_t millis() { return 1000; }
 void delay(int) { assert(false); }
 void configTime(int,int,const char*,const char*) { assert(false); }
 struct { void println(const char*) {} } Serial;
-struct { void restart() { assert(false); } } ESP;
+struct {
+  void restart() { assert(false); }
+  unsigned getFreeHeap() {return 80000;}
+  unsigned getMinFreeHeap() {return 71000;}
+  unsigned getMaxAllocHeap() {return 35000;}
+} ESP;
+struct {
+  size_t totalBytes() {return 1000000;}
+  size_t usedBytes() {return 250000;}
+} SPIFFS;
+struct nvs_stats_t {size_t free_entries;};
+int nvs_get_stats(const char*,nvs_stats_t *s){s->free_entries=133;return ESP_OK;}
+unsigned uxTaskGetStackHighWaterMark(void*){return 4400;}
 struct {
   void persistent(bool) {} bool mode(int) { return true; }
   void setAutoReconnect(bool) {} void begin(const char*,const char*) {}
@@ -272,6 +284,87 @@ string adminCommand(string command, uint8_t flags=TXT_TYPE_CLI_DATA) {
   radioFrame(command.data(),reply,flags);
   return reply;
 }
+string usbCommand(string command) {
+  char reply[160]={};
+  siteCommand(command.data(),reply,sizeof reply);
+  return reply;
+}
+void testTrial(bool permanent) {
+  const string savedCfg=nv.at("cfg");
+  const string original=permanent ? nv.at("j0") : "";
+  const string key(64,'c');
+  const string on="trial on "+key+" bench-bat01";
+  const string off="trial off bench-bat01";
+  const unsigned i=permanent ? 1 : 0;
+  assert(cfg.count==i && !trialMode && laneCount()==i);
+  assert(adminCommand("rx resources").find("RX heap=80000 min=71000 block=35000 fs=750000 nvs=133 stack=4400 io=0")==0);
+  assert(usbCommand("site resources").find("SITE OK heap=")==0);
+  assert(adminCommand("rx trial")=="RX trial=none");
+  assert(usbCommand("site trial")=="SITE OK trial=none");
+  assert(!nv.count("trial7"));
+  assert(adminCommand("rx trial on "+key+" field").find("RX error")==0);
+  assert(adminCommand("rx trial on "+string(64,'0')+" bench-bat01").find("RX error")==0);
+  if (permanent) {
+    string dup;
+    for (int j=0;j<32;j++) dup+="ab";
+    assert(adminCommand("rx trial on "+dup+" bench-bat01").find("RX error")==0);
+  }
+  assert(!nv.count("trial7"));
+  window.active=true;
+  assert(adminCommand("rx "+on).find("RX error")==0);
+  window.active=false;
+  failWrite=true;
+  assert(adminCommand("rx "+on).find("RX error")==0);
+  assert(!nv.count("trial7") && !trialMode);
+  failWrite=false; failures=0;
+  assert(usbCommand("site "+on)=="SITE OK trial=active id=bench-bat01 q=0 high=0");
+  assert(laneCount()==i+1 && cfg.count==i && trialMode==TrialOn);
+  assert(usbCommand("site begin").find("SITE ERR")==0 && !provisioning);
+  assert(adminCommand("rx status").find("peers="+std::to_string(i+1)+" q=0")!=string::npos);
+  string originalTrial=nv.at("trial7");
+  assert(adminCommand("rx "+on).find("RX trial=active")==0 && nv.at("trial7")==originalTrial);
+  assert(adminCommand("rx trial off bench-other").find("RX error")==0);
+  const string frame="BA1,1,1800000000,3805";
+  if (i==0) sensorFrame(frame);
+  else trapGatewayReceive(peers[i].key,frame.c_str());
+  assert(received==1 && journal[i].count==1 && journal[i].high==1);
+  assert(adminCommand("rx "+off).find("queue not empty")!=string::npos);
+  assert(nv.at("cfg")==savedCfg && !nv.count(slots[i]));
+  auto reboot=[&](){
+    ready=writable=false; trialMode=0; journal[i]={}; peers[i]={}; failures=0;
+    trapGatewayBegin();
+  };
+  reboot();
+  assert(ready && laneCount()==i+1 && journal[i].count==1);
+  assert(adminCommand("ab|rx trial")=="ab|RX trial=active id=bench-bat01 q=1 high=1");
+  expectedBearer=string("Bearer ")+cfg.token;
+  proof="STORED bench-bat01 1";
+  sitePoll(); assert(uploading);
+  assert(adminCommand("rx "+off).find("RX error")==0);
+  failWrite=true; runUpload(); failWrite=false;
+  assert(journal[i].count==1 && failures==1);
+  reboot();
+  assert(ready && journal[i].count==1);
+  sitePoll(); assert(uploading); runUpload();
+  assert(journal[i].count==0 && delivered==1);
+  assert(adminCommand("rx "+off)=="RX trial=paused id=bench-bat01 q=0 high=1");
+  uint8_t known[32]; memset(known,0xcc,32);
+  trapGatewayReceive(known,frame.c_str());
+  assert(rejected==1 && laneCount()==i && cfg.count==i);
+  reboot();
+  assert(ready && trialMode==TrialPaused && laneCount()==i);
+  assert(adminCommand("rx trial on "+string(64,'d')+" bench-bat01").find("RX error")==0);
+  assert(adminCommand("rx trial on "+key+" bench-another").find("RX error")==0);
+  assert(adminCommand("rx "+on)=="RX trial=active id=bench-bat01 q=0 high=1");
+  trapGatewayReceive(known,frame.c_str());
+  assert(duplicates==1 && journal[i].count==0);
+  assert(usbCommand("site "+off).find("SITE OK trial=paused")==0);
+  assert(!nv.count(slots[i]) && nv.at("cfg")==savedCfg);
+  if (permanent) assert(nv.at("j0")==original);
+  nv["trial7"]="invalid";
+  reboot();
+  assert(!ready && !writable);
+}
 int main() {
   string mode,fingerprint,line;
   std::getline(std::cin,mode); std::getline(std::cin,proof);
@@ -279,9 +372,9 @@ int main() {
   std::replace(expectedCA.begin(),expectedCA.end(),'|','\n');
   trapGatewayBegin();
   assert(adminCommand("clock")=="mock UTC");
-  assert(adminCommand("rx status")=="D5-01-r6 USB setup required");
-  assert(adminCommand("ab|rx status")=="ab|D5-01-r6 USB setup required");
-  assert(adminCommand("rx status",TXT_TYPE_CLI_COMMAND)=="D5-01-r6 USB setup required");
+  assert(adminCommand("rx status")=="D5-01-r7 USB setup required");
+  assert(adminCommand("ab|rx status")=="ab|D5-01-r7 USB setup required");
+  assert(adminCommand("rx status",TXT_TYPE_CLI_COMMAND)=="D5-01-r7 USB setup required");
   while (std::getline(std::cin,line)) {
     if (line.empty()) continue;
     char reply[160]={};
@@ -291,7 +384,7 @@ int main() {
     if (commit) break;
   }
   assert(saved); saved=false; trapGatewayBegin(); assert(ready);
-  assert(cfg.count==(mode=="unbound" ? 0 : 1));
+  assert(cfg.count==((mode=="unbound" || mode=="trial") ? 0 : 1));
   bool queued=mode=="queued";
   if (queued) {
     trapGatewayReceive(peers[0].key,"TN1,1,1777777777,S,S,3400,0");
@@ -330,6 +423,7 @@ int main() {
     assert(nv["cfg"]==string((char*)&cfg,sizeof cfg));
     if (queued) assert(nv["j0"]==original.at("j0") && journal[0].count==1);
     if (mode=="activity") testActivity();
+    if (mode=="trial" || mode=="mixed") testTrial(mode=="mixed");
   }
 }
 """

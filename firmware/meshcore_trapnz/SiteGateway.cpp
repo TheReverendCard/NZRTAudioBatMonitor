@@ -6,6 +6,7 @@
 #include <WiFiClientSecure.h>
 #include <esp_system.h>
 #include <nvs.h>
+#include <SPIFFS.h>
 #include "Gateway.h"
 #include <mbedtls/md.h>
 #include "ReceiverChange.h"
@@ -67,8 +68,140 @@ bool prepareKey(const char *slot, char (&out)[25]) {
   memcpy(out,key,sizeof key);
   return true;
 }
+// One opt-in bench sender borrows the first unused runtime lane.  Its own
+// NVS item holds the state and the complete journal in one commit.  Never
+// resize the r6 Config or reuse a permanent j0..j3 for a trial.
+constexpr uint32_t TrialOn=0x74370101u, TrialPaused=0x74370102u;
+struct TrialRecord { uint32_t mode; Journal data; };
+uint32_t trialMode=0;
+unsigned laneCount() { return cfg.count+unsigned(trialMode==TrialOn); }
+
+bool trialName(const char *id) {
+  return id && !strncmp(id,"bench-",6) && id[6] && strlen(id)<=24 && sensorId(id);
+}
+bool distinctTrial(const Journal &j,const Peer *permanent,unsigned count) {
+  if (lookup(permanent,count,j.owner)>=0) return false;
+  for (unsigned i=0;i<count;i++) if (!strcmp(j.sensor,permanent[i].id)) return false;
+  return true;
+}
+bool validTrial(const TrialRecord &r) {
+  const Journal &j=r.data;
+  if ((r.mode!=TrialOn && r.mode!=TrialPaused) ||
+      (r.mode==TrialPaused && j.count) || j.sensor[48] || !trialName(j.sensor) ||
+      j.phase!=READY || j.magic!=Magic || j.live || j.count>Capacity ||
+      (j.high && !(j.seen&1)) || (!j.high && (j.count || j.seen)) ||
+      j.lastState>2) return false;
+  uint8_t nz=0;
+  for (uint8_t v : j.owner) nz|=v;
+  return nz!=0;
+}
+void mountTrial(const TrialRecord &r) {
+  trialMode=r.mode;
+  if (r.mode!=TrialOn) return;
+  const unsigned i=cfg.count;
+  journal[i]=r.data;
+  memcpy(peers[i].key,journal[i].owner,32);
+  peers[i].id=journal[i].sensor;
+  retryAt[i]=millis();
+  backoff[i]=0;
+}
+bool restoreTrial() {
+  trialMode=0;
+  TrialRecord r={};
+  ReadResult result=loadItem("trial7",r);
+  if (result==MISSING) return true;
+  if (result!=GOOD || !validTrial(r) || !distinctTrial(r.data,peers,cfg.count) ||
+      (r.mode==TrialOn && cfg.count>=MaxSensors)) return false;
+  mountTrial(r);
+  return true;
+}
+bool saveTrialJournal(const Journal &next) {
+  TrialRecord r={TrialOn,next};
+  return saveItem("trial7",r);
+}
+bool canProvision(const Peer *pending,unsigned count) {
+  if (!trialMode) return true;
+  if (trialMode==TrialOn) return false;
+  TrialRecord r={};
+  return loadItem("trial7",r)==GOOD && validTrial(r) &&
+         r.mode==TrialPaused && distinctTrial(r.data,pending,count);
+}
+
+void resources(const char *prefix,char *reply,size_t n) {
+  nvs_stats_t stats={};
+  const int entries=nvs_get_stats(nullptr,&stats)==ESP_OK ? int(stats.free_entries) : -1;
+  const size_t total=SPIFFS.totalBytes(), used=SPIFFS.usedBytes();
+  const int fs=(total && used<=total) ? int(total-used) : -1;
+  const uint32_t stack=worker ? uxTaskGetStackHighWaterMark(worker) : 0;
+  snprintf(reply,n,"%s heap=%u min=%u block=%u fs=%d nvs=%d stack=%u io=%u",
+           prefix,unsigned(ESP.getFreeHeap()),unsigned(ESP.getMinFreeHeap()),
+           unsigned(ESP.getMaxAllocHeap()),fs,entries,unsigned(stack),failures);
+}
+
+// Under Guard, after USB dispatch or authenticated, non-shared admin checks.
+// Trial enrolment never grants MeshCore permissions or changes the NAS.
+void trialCommand(char *s,char *reply,size_t n,bool usb) {
+  const char *ok=usb ? "SITE OK" : "RX";
+  const char *err=usb ? "SITE ERR" : "RX error";
+  snprintf(reply,n,"%s trial",err);
+  if (!ready || saved) return;
+  TrialRecord r={};
+  if (trialMode && (loadItem("trial7",r)!=GOOD || !validTrial(r) || r.mode!=trialMode)) {
+    snprintf(reply,n,"%s trial storage",err);
+    return;
+  }
+  if (!strcmp(s,"trial")) {
+    if (!trialMode) snprintf(reply,n,"%s trial=none",ok);
+    else snprintf(reply,n,"%s trial=%s id=%s q=%u high=%lu",ok,
+                  trialMode==TrialOn?"active":"paused",r.data.sensor,
+                  unsigned(r.data.count),static_cast<unsigned long>(r.data.high));
+    return;
+  }
+  if (provisioning || uploading || window.active || change.phase!=ReceiverChange::IDLE ||
+      !writable || failures) {
+    snprintf(reply,n,"%s trial busy or fault",err);
+    return;
+  }
+  if (!strncmp(s,"trial on ",9)) {
+    char *key=s+9;
+    char *id=strchr(key,' ');
+    if (!id || id-key!=64 || !trialName(id+1) || cfg.count>=MaxSensors) return;
+    *id++=0;
+    const Binding entry={key,id};
+    Peer p={};
+    if (!configure(&p,&entry,1)) return;
+    if (!trialMode) {
+      initialise(r.data,p,false);
+    } else if (!matches(r.data,p,false)) {
+      // Only an unused and explicitly paused trial can be corrected.
+      if (trialMode!=TrialPaused || r.data.high || r.data.count) return;
+      initialise(r.data,p,false);
+    }
+    if (!distinctTrial(r.data,peers,cfg.count)) return;
+    r.mode=TrialOn;
+  } else if (!strncmp(s,"trial off ",10) && trialMode && !strcmp(s+10,r.data.sensor)) {
+    if (r.data.count || (trialMode==TrialOn && journal[cfg.count].count)) {
+      snprintf(reply,n,"%s trial queue not empty",err);
+      return;
+    }
+    r.mode=TrialPaused;
+  } else return;
+  if (trialMode!=r.mode) {
+    if (!saveItem("trial7",r)) {
+      ++failures;
+      snprintf(reply,n,"%s trial write failed, verify after reboot",err);
+      return;
+    }
+    mountTrial(r);
+  }
+  snprintf(reply,n,"%s trial=%s id=%s q=%u high=%lu",ok,
+           trialMode==TrialOn?"active":"paused",r.data.sensor,
+           unsigned(r.data.count),static_cast<unsigned long>(r.data.high));
+}
+
 bool install(unsigned i, const Journal &next) {
-  if (!saveItem(slots[i],next)) {
+  if (i>=laneCount() ||
+      !(i==cfg.count ? saveTrialJournal(next) : saveItem(slots[i],next))) {
     ++failures;
     return false;
   }
@@ -215,7 +348,7 @@ void uploader(void*) {
 
 bool saveConfig() {
   Peer pending[MaxSensors];
-  if (!valid(draft,pending) || (ready && !compatible(cfg,draft))) return false;
+  if (!valid(draft,pending) || !canProvision(pending,draft.count) || (ready && !compatible(cfg,draft))) return false;
   // Pre-create empty slots before making new bindings visible. Existing slots
   // are never replaced during provisioning, even after an interrupted save.
   for (unsigned i=ready ? cfg.count : 0;i<draft.count;++i) {
@@ -244,12 +377,14 @@ void trapGatewayBegin() {
   if (!mutex || nvs_open("d501",NVS_READWRITE,&storeHandle)!=ESP_OK) return;
   if (!prepareKey("ap",otaKey) || !prepareKey("upload",uploadKey) || !strcmp(otaKey,uploadKey)) {
     otaKey[0]=uploadKey[0]=0;
-    Serial.println("D5-01-r6 OTA keys unavailable");
+    Serial.println("D5-01-r7 OTA keys unavailable");
   }
   ReadResult result=loadItem("cfg",cfg);
   if (result==MISSING) {
+    TrialRecord orphan={};
+    if (loadItem("trial7",orphan)!=MISSING) return;
     writable=true;
-    Serial.println("D5-01-r6 waiting for USB configuration");
+    Serial.println("D5-01-r7 waiting for USB configuration");
     return;
   }
   if (result!=GOOD || !valid(cfg,peers)) return;
@@ -258,6 +393,7 @@ void trapGatewayBegin() {
         journal[i].phase!=READY) return;
     retryAt[i]=millis();
   }
+  if (!restoreTrial()) return;
   if (xTaskCreate(uploader,"site-tls",16384,nullptr,1,&worker)!=pdPASS) return;
   ready=writable=true;
   trapGatewayStatus();
@@ -280,9 +416,9 @@ void site::receiveFieldPlain(const uint8_t *peer, const uint8_t *data, size_t le
 
 void trapGatewayReceive(const uint8_t *peer, const char *text) {
   if (!ready) return;
-  const int i=lookup(peers,cfg.count,peer);
   Event event={};
   Guard lock;
+  const int i=lookup(peers,laneCount(),peer);
   if (i<0 || !parseField(text,event) || event.kind==BAIT) { ++rejected; return; }
   Journal next=journal[i];
   Intake intake=append(next,event);
@@ -301,7 +437,7 @@ void sitePoll() {
   }
   if (expired) {
     // Resume normal repeating and delivery with a fresh Wi-Fi stack.
-    Serial.println("D5-01-r6 OTA session expired");
+    Serial.println("D5-01-r7 OTA session expired");
     ESP.restart();
     return;
   }
@@ -315,11 +451,12 @@ void sitePoll() {
     return;
   }
   if (change.phase!=ReceiverChange::IDLE) return;
-  for (unsigned offset=0;offset<cfg.count;++offset) {
-    const unsigned i=(cursor+offset)%cfg.count;
+  const unsigned lanes=laneCount();
+  for (unsigned offset=0;offset<lanes;++offset) {
+    const unsigned i=(cursor+offset)%lanes;
     if (!journal[i].count) { retryAt[i]=millis(); continue; }
     if (int32_t(millis()-retryAt[i])>=0) {
-      cursor=(i+1)%cfg.count;
+      cursor=(i+1)%lanes;
       chosen=i;
       uploading=true;
       xTaskNotifyGive(worker);
@@ -353,7 +490,7 @@ void siteCommand(char *command, char *reply, size_t n) {
   snprintf(reply,n,"SITE ERR");
   if (strncmp(command,"site ",5)) return;
   char *s=command+5;
-  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r6"); return; }
+  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r7"); return; }
   if (!mutex) return;
   Guard lock;
   if (!strcmp(s,"status")) {
@@ -362,12 +499,18 @@ void siteCommand(char *command, char *reply, size_t n) {
              unsigned(journal[0].count),unsigned(journal[1].count),
              unsigned(journal[2].count),unsigned(journal[3].count),
              received,delivered,duplicates,rejected,failures,lastResult,int(uploading),int(window.active));
+  } else if (!strcmp(s,"resources")) {
+    resources("SITE OK",reply,n);
+  } else if (!strcmp(s,"trial") || !strncmp(s,"trial ",6)) {
+    trialCommand(s,reply,n,true);
   } else if (!strcmp(s,"ota-key")) {
     if (siteOtaPassword()) snprintf(reply,n,"SITE OK %s",otaKey);
   } else if (!strcmp(s,"upload-key")) {
     if (siteUploadPassword()) snprintf(reply,n,"SITE OK %s",uploadKey);
   } else if (!writable || window.active || saved || uploading || change.phase!=ReceiverChange::IDLE) {
     snprintf(reply,n,"SITE ERR unavailable");
+  } else if (!strcmp(s,"begin") && trialMode==TrialOn) {
+    snprintf(reply,n,"SITE ERR pause trial first");
   } else if (!strcmp(s,"begin")) {
     clearDraft();
     draft.version=Version;
@@ -391,22 +534,30 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
   Guard lock;
   const char *s=command+3;
   if (!ready || saved) {
-    snprintf(reply,n,"D5-01-r6 %s",saved?"reboot":writable?"USB setup required":"fault");
+    snprintf(reply,n,"D5-01-r7 %s",saved?"reboot":writable?"USB setup required":"fault");
     return;
   }
   if (!uploading && change.expired(millis())) change.clear();
   unsigned queued=0;
-  for (unsigned i=0;i<cfg.count;++i) queued+=journal[i].count;
+  for (unsigned i=0;i<laneCount();++i) queued+=journal[i].count;
   if (change.phase!=ReceiverChange::IDLE && !change.owned(admin)) {
     snprintf(reply,n,"RX busy with another admin");
+    return;
+  }
+  if (!strcmp(s,"resources")) {
+    resources("RX",reply,n);
+    return;
+  }
+  if (!strcmp(s,"trial") || !strncmp(s,"trial ",6)) {
+    trialCommand(command+3,reply,n,false);
     return;
   }
   if (!strcmp(s,"status")) {
     if (change.phase==ReceiverChange::IDLE) {
       char hash[65]={};
       fingerprint(cfg.ca,hash);
-      snprintf(reply,n,"D5-01-r6 active %s:%u CA %.16s peers=%u q=%u check=%d",
-               cfg.host,unsigned(cfg.port),hash,unsigned(cfg.count),queued,lastCheck);
+      snprintf(reply,n,"D5-01-r7 active %s:%u CA %.16s peers=%u q=%u check=%d",
+               cfg.host,unsigned(cfg.port),hash,laneCount(),queued,lastCheck);
     } else if (change.phase==ReceiverChange::VERIFIED) {
       snprintf(reply,n,"RX verified %s:%u -> %s:%u CA %.16s q=%u confirm: rx %s %s",
                cfg.host,unsigned(cfg.port),change.host,unsigned(change.port),change.digest,
@@ -472,7 +623,7 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
     clearDraft();
     change.clear();
     lastCheck=200;
-    for (unsigned i=0;i<cfg.count;++i) {
+    for (unsigned i=0;i<laneCount();++i) {
       backoff[i]=0;
       retryAt[i]=millis();
     }

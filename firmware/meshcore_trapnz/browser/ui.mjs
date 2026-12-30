@@ -106,7 +106,7 @@ run('login',async()=>{
   const send = makeRadio(device,key,other,()=>device===client);
   progress('Reading receiver status.');
   const reply=await send('rx status');
-  requireThat(device===client && /^(D5-01-r[56] |RX )/.test(reply),'Unexpected status.  Check your gateway.');
+  requireThat(device===client && /^(D5-01-r[567] |RX )/.test(reply),'Unexpected status.  Check your gateway.');
   ask=send;
   report(reply);
 });

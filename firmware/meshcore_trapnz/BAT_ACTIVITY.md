@@ -1,5 +1,7 @@
 # Acoustic activity over MeshCore
 
+**R7 follow-up.**  Use the [temporary sender procedure](FIELD.md#optional-temporary-sender) on a spare before enrolling a permanent acoustic monitor.  Follow the [relay and retention plan](../../docs/meshcore-line-resilience.md).  BA1 stays separate from audio.  No lossy summarisation of detections.
+
 **Experimental D5-01-r6, 30 December 2026.**  This path carries one unverified notification per trigger.  It cannot carry WAVs, identify a species, count animals or establish a verified bat pass.  It uses a separate local HTTPS service and a separate morning export.  It does not edit BatDaily, upload audio, schedule a job or write to Trap.NZ.  Keep the current audio service and its laptop available for audio uploads.  Do not point a recorder at this service.
 
 See the [V1 recovery and separate V2 trial plan](../../docs/2026-12-31-v1-recovery-and-meshcore.md).  V1 has no LoRa radio.  V2 is a candidate pending hardware checks, a dedicated sensor identity and independent bench validation.

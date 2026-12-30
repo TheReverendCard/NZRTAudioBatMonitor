@@ -1,8 +1,10 @@
 # MeshCore to Trap.NZ onboard translator
 
-**Planning trap and bait lines.**  See the [capacity and outage test plan](SCALE.md) and [offline calculator](browser/Line-Capacity.html).  The planner can model large lines.  The r6 firmware remains limited to four registered sensors and excludes bait-level measurements.
+**D5-01-r7 bench build, 31 December 2026.**  [Upgrade from r6](FIELD.md#r7-bench-upgrade-from-r6) to measure free storage and RAM and run a temporary sensor without making a permanent assignment.  The [relay and retention requirements](../../docs/meshcore-line-resilience.md) are design work.  No increase in the number of simultaneous senders in this build.
 
-**Start here.**  [Initial gateway provisioning](FIELD.md) uses trusted USB.  To change an existing r5 or r6 receiver, the [browser setup page](browser/README.md) is the preferred experimental option.  Use the manual administrator commands as a fallback.  See the [V1 service visit plan](../../docs/2026-12-31-v1-recovery-and-meshcore.md) for the separate acoustic sender work.
+**Planning trap and bait lines.**  See the [capacity and outage test plan](SCALE.md) and [offline calculator](browser/Line-Capacity.html).  The planner can model large lines.  The r6 and r7 firmware remains limited to four registered sensors and excludes bait-level measurements.
+
+**Start here.**  [Initial gateway provisioning](FIELD.md) uses trusted USB.  To change an existing r5, r6 or r7 receiver, the [browser setup page](browser/README.md) is the preferred experimental option.  Use the manual administrator commands as a fallback.  See the [V1 service visit plan](../../docs/2026-12-31-v1-recovery-and-meshcore.md) for the separate acoustic sender work.
 
 **D5-01-r6 experimental branch, 30 December 2026.**  [Acoustic monitoring](BAT_ACTIVITY.md) adds private BA1 bat notifications, separate storage for morning collection, and optional Home Assistant MQTT events.  It leaves the audio receiver, BatDaily and Trap.NZ submissions alone.  [Field instructions](FIELD.md) describe the r6 test build.  The [r5 guide](https://github.com/TheReverendCard/NZRTAudioBatMonitor/blob/bdc973c6d4ec7f3cf7e219aa7930db265b166997/firmware/meshcore_trapnz/FIELD.md) remains available for existing installations.
 

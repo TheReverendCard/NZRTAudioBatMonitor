@@ -1,6 +1,6 @@
 # Receiver setup in a browser
 
-**Preferred for changing an existing D5-01-r5 or r6 receiver.  Experimental.**  The browser connects to the Bluetooth companion.  That companion sends authenticated private commands to the gateway over LoRa.  First provisioning, Wi-Fi credentials and sensor enrolment still use trusted USB as described in [FIELD.md](../FIELD.md).  Routine restarts and compatible firmware updates keep the saved endpoint.  Do not repeat a completed migration to test this page.
+**Preferred for changing an existing D5-01-r5, r6 or r7 receiver.  Experimental.**  The browser connects to the Bluetooth companion.  That companion sends authenticated private commands to the gateway over LoRa.  First provisioning, Wi-Fi credentials and sensor enrolment still use trusted USB as described in [FIELD.md](../FIELD.md).  Routine restarts and compatible firmware updates keep the saved endpoint.  Do not repeat a completed migration to test this page.
 
 The phone command sequence has been used on r5.  The browser workflow has software tests with simulated Bluetooth.  A real companion and gateway still need validation.  Start with a read-only status request.  Keep the manual [phone procedure](../FIELD.md#change-the-receiver-address-port-or-certificate-from-the-app) available.
 
@@ -36,7 +36,7 @@ node --test test.mjs
 node smoke.mjs Receiver-Setup.html
 ```
 
-The first suite exercises parsing, reply matching, lost acknowledgements, changed destinations, expiry, queue guards and a missing save reply.  The second drives the generated page through the real MeshCore.js frame encoder and decoder with simulated browser controls and Bluetooth.  Neither test pairs with a radio.  Before recommending unattended use, validate the browser, companion and r5/r6 gateway together on a bench, including a dropped reply and a cancelled change.
+The first suite verifies r5, r6 and r7 status parsing, refuses unknown revisions before staging and exercises reply matching, lost acknowledgements, changed destinations, expiry, queue guards and a missing save reply.  The second drives the generated page through the real MeshCore.js frame encoder and decoder with simulated browser controls and Bluetooth.  Neither test pairs with a radio.  Before recommending unattended use, validate the browser, companion and r5/r6/r7 gateway together on a bench, including a dropped reply and a cancelled change.
 
 ## Check a spare XIAO over USB
 
@@ -52,7 +52,7 @@ node smoke-spare.mjs Spare-XIAO.html
 3. Open the saved `Spare-XIAO.html` in desktop Chrome or Edge.  Choose **Read spare radio**, then the USB port for the spare.  Check the reported model, compare the radio settings to the intended gateway, and retain the public key locally.  Sender and gateway identities must differ.  If the port is unavailable, close other serial clients first.
 4. The page only queries DeviceInfo and SelfInfo and then closes its port.  It does not request adverts, set radio parameters, grant permissions or send a test event.  An appropriate reported model does not establish working RF.  The source is tested with simulated serial frames.  Physical checks are still required.
 
-Before enrolling, choose a durable sensor identity.  The r6 configuration can append bindings, up to four, and cannot replace or delete one in normal setup.  Reserve a test slot only if you plan to keep it.  Follow [FIELD.md](../FIELD.md) and [BAT_ACTIVITY.md](../BAT_ACTIVITY.md) for enrolment and receiver allowlisting.  Use a distinct test ID and isolate it from research data.  Verify actual receiver storage and publication independently of the sender's local send result.
+Before enrolling, choose a durable sensor identity.  The r6 configuration can append bindings, up to four, and cannot replace or delete one in normal setup.  Reserve a permanent test slot only if you plan to keep it.  For an r7 bench trial, use the separate trial instructions in the field guide.  The receiver setup page leaves enrolment unchanged.  Follow [FIELD.md](../FIELD.md) and [BAT_ACTIVITY.md](../BAT_ACTIVITY.md) for enrolment and receiver allowlisting.  Use a distinct test ID and isolate it from research data.  Verify actual receiver storage and publication independently of the sender's local send result.
 
 ## Optional New Zealand narrow setup for a new spare
 

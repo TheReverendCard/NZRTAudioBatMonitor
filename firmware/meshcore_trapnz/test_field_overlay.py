@@ -72,7 +72,7 @@ class FieldOverlay(unittest.TestCase):
         for nl in ("\n", "\r\n"):
             mesh, setup = generate(nl)
             self.assertNotIn("\n", (mesh + setup).replace(nl, ""))
-            self.assertIn("D5-01-r6", mesh)
+            self.assertIn("D5-01-r7", mesh)
             self.assertIn("strcmp(_prefs.password, ADMIN_PASSWORD) != 0", mesh)
             self.assertIn("client->permissions == PERM_ACL_READ_ONLY", mesh)
             self.assertIn("(data[4] >> 2) == TXT_TYPE_PLAIN", mesh)

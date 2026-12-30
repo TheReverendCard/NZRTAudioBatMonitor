@@ -1,5 +1,7 @@
 # V1 recording recovery and a separate V2 acoustic trial
 
+**Remote stations, 31 December 2026.**  Follow the [remote monitor handoff and storage requirements](meshcore-line-resilience.md).  Preserve every detection with its original identity and time.  Loss of Wi-Fi or LoRa must not interrupt local recordings.  The [r7 gateway trial](../firmware/meshcore_trapnz/FIELD.md#optional-temporary-sender) is separate from the recorder recovery work.
+
 **31 December 2026 · revised hardware plan.**  The deployed V1 has no LoRa radio.  Recover its recordings, investigate the reported delivery gap and test the repair independently.  V2 (XIAO RT) is the next candidate for a recogniser trial and, once hardware is verified, private acoustic activity alerts.  No live BA1 sender has been qualified on either recorder.
 
 ## Protect the data

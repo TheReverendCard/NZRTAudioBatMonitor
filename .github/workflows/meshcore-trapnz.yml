@@ -76,25 +76,25 @@ jobs:
           name: BatActivity-tools
           path: /tmp/notifications/
           if-no-files-found: error
-      - name: Build D5-01-r6 from the configured repeater upgrade profile
+      - name: Build D5-01-r7 from the configured repeater upgrade profile
         run: |
           git clone --branch repeater-v1.19.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-site
           python prepare_field.py /tmp/meshcore-site --check
           python prepare_field.py /tmp/meshcore-site
           pio run -d /tmp/meshcore-site -e site_heltec_v3
           mkdir -p /tmp/d5
-          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r6-Heltec-V3-OTA.bin
+          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r7-Heltec-V3-OTA.bin
           cp receiver.py FIELD.md BAT_ACTIVITY.md BatActivity.h BridgeCore.h /tmp/d5/
-          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r6.
+          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r7.
           grep -Fq 'b"SITE OK D5-01-r5"' provision.py
-          sed 's/D5-01-r5/D5-01-r6/g' provision.py > /tmp/d5/provision_r6.py
-          python -B /tmp/d5/provision_r6.py --help > /dev/null
+          sed 's/D5-01-r5/D5-01-r7/g' provision.py > /tmp/d5/provision_r7.py
+          python -B /tmp/d5/provision_r7.py --help > /dev/null
           cd /tmp/d5
           echo "$GITHUB_SHA" > SOURCE.txt
           sha256sum *.bin *.py *.md *.h SOURCE.txt > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: D5-01-r6-Heltec-V3-OTA
+          name: D5-01-r7-Heltec-V3-OTA
           path: /tmp/d5/
           if-no-files-found: error

@@ -1,5 +1,7 @@
 # Trap and bait monitoring over MeshCore
 
+**31 December 2026 update.**  [Remote line handoffs and progressive heartbeat storage](meshcore-line-resilience.md) cover sleeping trap and bait monitors.  The [r7 bench gateway](../firmware/meshcore_trapnz/FIELD.md) adds resource measurements and a reversible test assignment.  Live provider submissions and bait measurements remain disabled.
+
 **Design note, 25 November 2026.**  The proposed first trial uses a sleeping XIAO ESP32-S3 / Wio-SX1262 trap node and an internet-connected MeshCore receiver.  The receiver submits trap records to Trap.NZ.  The heartbeat temperature, trap-event firmware and receiver bridge are proposals awaiting a hardware trial and provider access.  [Trap and bait workstream #53](https://github.com/TheReverendCard/NZRTAudioBatMonitor/issues/53) · [Wildlife repeater workstream #9](https://github.com/TheReverendCard/NZRTAudioBatMonitor/issues/9)
 
 ## Heartbeat temperature on a sleeping trap node

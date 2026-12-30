@@ -74,7 +74,7 @@ def repeater_edits(changes, mesh, setup):
     loaded = "  _cli.loadPrefs(_fs);"
     edit(changes, mesh, loaded, loaded + """
   if (!_prefs.password[0] || strcmp(_prefs.password, ADMIN_PASSWORD) == 0) {
-    Serial.println("D5-01-r6: set a non-default administrator password locally");
+    Serial.println("D5-01-r7: set a non-default administrator password locally");
   }""")
     # Keep existing key-based ACL logins. Reject empty and factory passwords
     # at every password-based admin login, including after a settings change.
