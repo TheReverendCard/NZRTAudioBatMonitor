@@ -1,0 +1,187 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en-NZ">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Trap and bait lines | MeshCore capacity planner</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--fir:#103f39;--mint:#e0f1e7;--quiet:#49635f;--line:#d1ded7}
+body{background:#f3f6f1;color:#172f2e;font:16px/1.46 system-ui,sans-serif;margin:0}
+main{width:min(1160px,94%);margin:30px auto}
+header{background:var(--fir);color:white;border-radius:17px;padding:26px 30px;margin-bottom:20px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(1.65rem,4vw,2.5rem);letter-spacing:-.03em;line-height:1.16;margin:9px 0}
+header p{color:#deebe4;max-width:79ch}
+.kicker{text-transform:uppercase;font-size:.73rem;font-weight:750;letter-spacing:.14em;color:#afdfbd}
+.grid{display:grid;grid-template-columns:minmax(315px,2fr) 3fr;gap:20px;align-items:start}
+article,aside,footer{background:white;border:1px solid var(--line);padding:22px;border-radius:15px}
+h2{font-size:1.15rem;letter-spacing:-.02em;margin-bottom:10px}
+aside div{display:grid;align-items:center;grid-template-columns:1fr 109px;gap:10px;margin:10px 0;font-size:.9rem}
+input{width:100%;font:inherit;font-variant-numeric:tabular-nums;text-align:right;padding:8px 9px;color:var(--fir);border-radius:6px;background:#fbfdfb;border:1px solid #819c93}
+input:invalid{border-color:#a5371d;background:#fff2ed}input:focus-visible,button:focus-visible{outline:3px solid #ef941f;outline-offset:2px}
+small,aside p,footer p,.note{display:block;font-size:.86rem;color:var(--quiet)}
+button{border:0;background:#e6f1ea;border-radius:8px;padding:10px 14px;cursor:pointer;font-size:.9rem;color:var(--fir);font-weight:650;margin-top:10px}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.cards div{padding:14px;border-radius:9px;background:#f2f6f3;min-width:0}
+.cards div:first-child,.cards div:nth-child(2){background:var(--mint)}
+b{font-size:clamp(1.07rem,2.2vw,1.65rem);font-weight:670;letter-spacing:-.02em;display:block;overflow-wrap:anywhere;color:var(--fir)}
+#status,#error:not(:empty){background:#fff4d8;color:#694316;border-radius:8px;padding:13px 15px;margin-bottom:20px;font-size:.91rem;white-space:pre-line}
+table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:9px 6px;vertical-align:top;border-bottom:1px solid var(--line)}
+th{font-weight:570;color:#405a52;font-size:.83rem}th:first-child,td:first-child{text-align:left}
+.bar{background:#7daca0;display:block;margin:3px 0 0 auto;height:4px;border-radius:4px;min-width:1px}
+.selected{background:var(--mint);font-weight:650}.selected .bar{background:var(--fir)}
+.scroll{overflow-x:auto}footer{margin:20px 0}footer p+p,.note{margin-top:9px}
+@media(max-width:830px){.grid{grid-template-columns:1fr}main{margin:12px auto}article,aside,footer,header{padding:17px}.cards div{padding:10px}}
+@media(max-width:460px){th,td{padding:7px 3px;font-size:.76rem}.cards{gap:7px}main{width:96%}article,aside{padding:12px}aside div{grid-template-columns:1fr 102px}}
+@media print{body{background:white}header{background:white;color:var(--fir);padding:0}header p,.kicker{color:var(--quiet)}button{display:none}main{width:100%;margin:0}.grid{grid-template-columns:2fr 3fr;gap:5px}article,aside,footer{padding:10px}aside div{grid-template-columns:1fr 80px}input{padding:3px}.cards div{padding:6px}}
+</style>
+<main>
+<header>
+<div class="kicker">MeshCore &nbsp; / &nbsp; Offline planning</div>
+<h1>Trap and bait lines</h1>
+<p>Estimate a receiver outage and a burst of alarms on one radio channel.  These are planning scenarios.  The r6 gateway still accepts four registered senders and cannot ingest bait levels.</p>
+</header>
+<noscript>Enable JavaScript to calculate the estimates.  No network access is needed.</noscript>
+<div class="grid">
+<aside>
+<h2>Line and outage</h2>
+<div><label for="nodes">Monitors</label><input type="number" id="nodes" min="1" step="1" value="500" required></div>
+<div><label for="hours">Hours between routine reports</label><input type="number" id="hours" min="0.01" step="any" value="6" required></div>
+<div><label for="days">Days offline</label><input type="number" id="days" min="1" step="1" value="7" required></div>
+<div><label for="extra">Extra events per device during outage</label><input type="number" id="extra" min="0" step="1" value="1" required></div>
+<div><label for="burst">Devices in one burst (%)</label><input type="number" id="burst" min="0" step="any" max="100" value="100" required></div>
+<p>Count each distinct event once.  The burst is a separate radio test with one message per affected device.</p>
+<hr>
+<h2>Model assumptions</h2>
+<div><label for="record">Bytes per stored event</label><input type="number" id="record" min="1" step="1" value="32" required></div>
+<div><label for="member">Bytes per registered device</label><input type="number" id="member" min="1" step="1" value="128" required></div>
+<div><label for="cost">Total airtime per report (ms)</label><input type="number" id="cost" min="0.001" step="any" value="254.464" required></div>
+<p>Storage sizes are examples.  The airtime default is a direct 54-byte packet.  Include retries, relays and replies in the time if known.</p>
+<hr>
+<h2>Optional measurements</h2>
+<div><label for="budget">Usable storage (KiB)</label><input type="number" id="budget" min="0" step="1" placeholder="Unknown"></div>
+<div><label for="rate">Confirmed uploads per minute</label><input type="number" id="rate" min="0" step="any" placeholder="Unknown"></div>
+<p>Use net space for the registry and queue after all reserves.  Measure uploads while new reports continue.</p>
+<button type="button" id="reset">Restore example</button>
+</aside>
+<article>
+<p id="error" role="alert"></p>
+<section id="results" aria-live="polite" hidden>
+<h2>What the gateway must handle</h2>
+<div class="cards">
+<div><small>Queued events</small><b id="count"></b><small id="per"></small></div>
+<div><small>Storage required</small><b id="space"></b><small>Registry + queue</small></div>
+<div><small>Routine channel time</small><b id="radio"></b><small>Excludes extra events</small></div>
+<div><small>Burst airtime</small><b id="burstTime"></b><small id="burstCount"></small></div>
+<div><small>Backlog recovery</small><b id="drain"></b><small>Routine traffic continues</small></div>
+<div><small>Storage alone could fit</small><b id="limit"></b><small>Excludes radio and RAM limits</small></div>
+</div>
+<p id="status"></p>
+<h2>Compare line sizes</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Monitors</th><th scope="col">Events</th><th scope="col">Storage (KiB)</th><th scope="col">Burst time</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+<p class="note">Bars compare storage demand.  Your line is highlighted.  All rows use the same schedule and outage.</p>
+</section>
+</article>
+</div>
+<footer>
+<h2>What the estimates mean</h2>
+<p>The gateway stays powered and hears every unique report while its receiver is offline.  Each device contributes the outage hours divided by the reporting interval, rounded up, plus the specified extras.  Storage excludes filesystem overhead and temporary copies used during recovery.  The reference ESP32-S3 layout shares 1.5 MiB with the radio identity and other files.  Never assume that space is free.</p>
+<p>The default models NZ Narrow at SF7, 62.5 kHz, 4/5 and a 32-symbol preamble.  Burst time is the sum of transmission times, rounded for display.  Collisions, other users and backoff can increase elapsed time or lose messages.  Spread routine reports over their entire interval.</p>
+<p>Recovery assumes sustained total uploads minus new routine arrivals, with no further alarms.  If the gateway itself loses power, each sender needs its own persistent copy.  Only physical tests can establish reliable capacity.</p>
+</footer>
+</main>
+<script>
+// One shared channel.  No radio, storage, or network APIs.
+function estimate({nodes, hours, days, extra, cost, rate, record, member, budget, burst}) {
+  const reports = 24 * days / hours;
+  const perNode = Math.ceil(reports) + extra;
+  const events = nodes * perNode;
+  const perHour = nodes / hours;
+  const bytes = nodes * member + events * record;
+  const seconds = Math.ceil(nodes * burst / 100) * cost / 1000;
+  const duty = perHour * cost / 36000;
+  const net = rate == null ? null : rate - perHour / 60;
+  const drain = net == null ? null : net <= 0 ? Infinity : events / net;
+  const fit = budget == null ? null : Math.floor(budget * 1024 / (member + perNode * record));
+  if (![events, bytes, perNode, nodes, days, record, member, extra].every(Number.isSafeInteger) ||
+      ![perHour, duty, seconds].every(Number.isFinite) ||
+      (budget != null && !Number.isSafeInteger(budget * 1024)))
+    throw Error('Values are too large to calculate exactly.');
+  return {perNode, events, bytes, duty, seconds, drain, fit};
+}
+const fields = [...document.querySelectorAll('input')];
+const el = id => document.getElementById(id);
+const show = (id, value) => { el(id).textContent = value; };
+const fmt = (value, dp=0) => value.toLocaleString('en-NZ', {
+  maximumFractionDigits:dp, minimumFractionDigits:dp
+});
+const duration = minutes => minutes == null ? 'Unmeasured'
+  : minutes === Infinity ? 'Cannot catch up'
+  : minutes < 1/60 ? '< 1 s' : minutes < 1 ? fmt(minutes * 60,1)+' s'
+  : minutes < 60 ? fmt(minutes,1)+' min' : minutes < 1440 ? fmt(minutes/60,1)+' h'
+  : fmt(minutes/1440,1)+' days';
+function render() {
+  const p = {};
+  try {
+    for (const f of fields) {
+      if (!f.validity.valid || (f.required && !f.value.trim()))
+        throw Error('Check '+f.labels[0].textContent.trim().toLowerCase()+'.  Use a valid number in range.');
+      p[f.id] = f.value === '' ? null : f.valueAsNumber;
+    }
+    const x = estimate(p);
+    const cards = [...new Set([100,250,500,1000,p.nodes])].sort((a,b)=>a-b)
+      .map(n => [n, estimate({...p,nodes:n})]);
+    const max = Math.max(...cards.map(([,k])=>k.bytes));
+    show('count', fmt(x.events));
+    show('per', fmt(x.perNode)+' per monitor');
+    show('space', fmt(x.bytes/1024,1)+' KiB');
+    show('radio', x.duty>0 && x.duty<0.01 ? '< 0.01%' : fmt(x.duty,2)+'%');
+    show('burstTime', duration(x.seconds/60));
+    show('burstCount', fmt(Math.ceil(p.nodes*p.burst/100))+' simultaneous reports');
+    show('drain', duration(x.drain));
+    show('limit', x.fit == null ? 'Unmeasured' : fmt(x.fit)+' devices');
+    const warnings = [];
+    if (x.fit == null) warnings.push('Measure available storage after reserving working space, then enter the net budget.');
+    else if (x.fit < p.nodes) warnings.push('Storage shortfall of '+fmt(x.bytes/1024-p.budget,2)+' KiB.');
+    else warnings.push('The inputs fit the storage budget on paper.  Radio and power still need testing.');
+    if (x.bytes > 1536*1024) warnings.push('This exceeds even the full 1.5 MiB reference filesystem.');
+    else if (x.bytes >= 1152*1024) warnings.push('At least 75% of the reference filesystem would be used before existing files and overhead.');
+    if (x.duty >= 100) warnings.push('Routine traffic alone needs all or more of the channel.');
+    if (x.seconds > 60) warnings.push('A simultaneous burst cannot clear within one minute on one channel.');
+    if (x.drain === Infinity) warnings.push('The receiver cannot drain the backlog at this rate.');
+    show('status', warnings.join('  '));
+    const rows = el('rows');
+    rows.replaceChildren();
+    for (const [n,k] of cards) {
+      const row = document.createElement('tr');
+      if (n === p.nodes) row.className = 'selected';
+      for (const value of [fmt(n), fmt(k.events), fmt(k.bytes/1024,1), duration(k.seconds/60)]) {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        row.append(cell);
+      }
+      const bar = document.createElement('span');
+      bar.className = 'bar';
+      bar.style.width = (100*k.bytes/max)+'%';
+      row.children[2].append(bar);
+      rows.append(row);
+    }
+    show('error','');
+    el('results').hidden = false;
+  } catch (e) {
+    el('results').hidden = true;
+    show('error',e.message);
+  }
+}
+for (const f of fields) f.addEventListener('input',render);
+el('reset').addEventListener('click',()=>{ for(const f of fields) f.value=f.defaultValue; render(); });
+render();
+</script>
+</html>
