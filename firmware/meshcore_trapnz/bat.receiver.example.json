@@ -1,0 +1,7 @@
+{
+  "host": "192.168.1.20",
+  "port": 8871,
+  "data_dir": "/data/receiver",
+  "bat_sensors": ["demo-bat01"],
+  "mqtt": {}
+}

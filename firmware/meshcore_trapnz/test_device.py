@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Linux host integration of the actual gateway with simulated ESP32 peripherals."""
+import json
 import shutil
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import bat_receiver
 import provision
 import receiver
 import test_field_overlay
@@ -24,13 +26,15 @@ class DeviceTest(unittest.TestCase):
                 header = folder / name
                 header.parent.mkdir(exist_ok=True)
                 header.touch()
-            # Drive the generated radio command handler and real siteAdmin together.
+            # Exercise both generated radio branches with the real site gateway.
             mesh, _ = test_field_overlay.generate()
             dispatch = mesh[mesh.index("      if (is_retry)"):mesh.index("      int text_len")]
+            sensor = mesh[mesh.index("  // MeshCore verified"):mesh.index("  } else if (type ==")]
             exe = folder / "device"
             subprocess.run(["g++", "-std=c++17", "-I", tmp, "-I", str(Path(__file__).parent),
                             "-x", "c++", "-", "-lcrypto", "-o", str(exe)],
-                           input=HARNESS.replace("// DISPATCH", dispatch), text=True, check=True, timeout=60)
+                           input=HARNESS.replace("// DISPATCH", dispatch).replace("// SENSOR", sensor),
+                           text=True, check=True, timeout=60)
 
             root = folder / "receiver"
             wifi = folder / "wifi"
@@ -46,14 +50,38 @@ class DeviceTest(unittest.TestCase):
             plan, fingerprint = provision.admin_plan(args)
             ca = provision.active_ca(root)
             token = (root / "token.txt").read_bytes()
-            for mode in ("wrong", "good", "queued", "write-failure", "unbound"):
+            for mode in ("wrong", "good", "queued", "write-failure", "unbound", "activity"):
                 with self.subTest(mode=mode):
                     key = b"0" * 64 if mode == "wrong" else token
                     proof = receiver.probe_proof(key, b"a5" * 16, ca, args.host, args.port)
                     steps = unbound if mode == "unbound" else usb
                     data = [mode, proof.decode(), ca.decode().replace("\n", "|"), fingerprint, *steps, *plan]
-                    subprocess.run([str(exe)], input="\n".join(data) + "\n",
-                                   text=True, check=True, timeout=10)
+                    result = subprocess.run([str(exe)], input="\n".join(data) + "\n",
+                                            stdout=subprocess.PIPE, text=True, check=True, timeout=10)
+                    if mode == "activity":
+                        first, retry, health = result.stdout.splitlines()
+                        self.assertEqual(first, retry)
+                        obj = json.loads(first, object_pairs_hook=receiver.unique_keys)
+                        self.assertEqual(obj, dict(sensor_id="bench.01", sequence=1,
+                                                   date="2027-01-15T08:00:00Z", network="MeshCore",
+                                                   event="BatActivity", battery_voltage=3.805))
+                        bat_receiver.validate_activity(obj)
+                        with self.assertRaises(ValueError):
+                            receiver.validate(first.encode("ascii"))
+                        self.assertEqual(json.loads(health)["event"], "Heartbeat")
+                        receiver.validate(health.encode("ascii"))
+                        # Use the actual two stores, without opening a listening socket.
+                        local = SimpleNamespace()
+                        receiver.Receiver.load_receiver(local, root)
+                        bat_receiver.prepare(root)
+                        allowed = {"bench.01"}
+                        db = local.database
+                        self.assertEqual(bat_receiver.save(db, set(), first.encode())[0], 403)
+                        for body, code in ((first, 201), (retry, 200), (health, 201)):
+                            self.assertEqual(bat_receiver.save(db, allowed, body.encode())[0], code)
+                        stream, _ = bat_receiver.stream_info(root)
+                        events = bat_receiver.page(db, stream, 0, 10)["events"]
+                        self.assertEqual([row["event_id"] for row in events], ["bench.01:1"])
 
 
 HARNESS = r"""
@@ -129,7 +157,7 @@ struct {
   int status() { return WL_CONNECTED; }
 } WiFi;
 
-string expectedCA, proof;
+string expectedCA, proof, expectedBearer;
 int posts=0;
 struct WiFiClient {
   size_t readBytes(char* out,size_t n) {
@@ -142,17 +170,28 @@ struct WiFiClientSecure: WiFiClient {
 };
 struct HTTPClient {
   WiFiClient stream;
-  bool plain=false;
+  bool event=false, content=false, auth=false;
   void setReuse(bool) {} void setConnectTimeout(int) {} void setTimeout(int) {}
   void setFollowRedirects(int x) { assert(x==HTTPC_DISABLE_FOLLOW_REDIRECTS); }
   bool begin(WiFiClientSecure&,const string& url) {
-    assert(url=="https://192.168.1.11:8872/mesh-check"); return true;
+    event=url=="https://192.168.1.11:8872/mesh-event";
+    assert(event || url=="https://192.168.1.11:8872/mesh-check"); return true;
   }
   void addHeader(const string& name,const string& value) {
-    assert(name=="Content-Type" && value=="text/plain"); plain=true;
+    if (name=="Authorization") {
+      assert(event && value==expectedBearer); auth=true;
+    } else {
+      assert(name=="Content-Type" && value==(event ? "application/json" : "text/plain"));
+      content=true;
+    }
   }
   int POST(uint8_t* data,size_t n) {
-    assert(plain && n==32 && string((char*)data,n)=="a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5");
+    assert(content && auth==event);
+    if (event) {
+      std::cout<<string((char*)data,n)<<'\n';
+      ++posts; return 201;
+    }
+    assert(n==32 && string((char*)data,n)=="a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5");
     ++posts; return 200;
   }
   int getSize() { return proof.size(); }
@@ -165,6 +204,53 @@ struct HTTPClient {
 #undef time
 
 enum { TXT_TYPE_PLAIN=0, TXT_TYPE_CLI_DATA=1, TXT_TYPE_CLI_COMMAND=3 };
+enum { PERM_ACL_READ_ONLY=1, PAYLOAD_TYPE_TXT_MSG=2 };
+void sensorFrame(const string &text, int type=PAYLOAD_TYPE_TXT_MSG, int perm=PERM_ACL_READ_ONLY,
+                 bool shared=false, int flags=TXT_TYPE_PLAIN, bool bound=true) {
+  struct Sensor {
+    bool shared_login;
+    int permissions;
+    struct { uint8_t pub_key[32]; } id;
+  } peer={shared,perm,{}};
+  if (bound) memcpy(peer.id.pub_key,peers[0].key,32);
+  Sensor *client=&peer;
+  string packet=string(5,'\0')+text+string(3,'\0');
+  packet[4]=char((flags<<2)|1);
+  const uint8_t *data=reinterpret_cast<const uint8_t*>(packet.data());
+  size_t len=packet.size();
+  // SENSOR
+}
+void testActivity() {
+  char frame[site::BatFrameSize];
+  assert(site::encodeBatActivity(1,1800000000,3805,frame,sizeof frame));
+  sensorFrame(frame,3);  // group or another payload
+  sensorFrame(frame,2,7);  // wrong role
+  sensorFrame(frame,2,1,true);
+  sensorFrame(frame,2,1,false,TXT_TYPE_CLI_DATA);
+  sensorFrame(frame,2,1,false,TXT_TYPE_CLI_COMMAND);
+  sensorFrame(frame,2,1,false,TXT_TYPE_PLAIN,false);
+  sensorFrame(string(frame)+'\0'+"junk");
+  sensorFrame("BA1,1,1800000000,0,");
+  assert(!received && !journal[0].count && !journal[0].high);
+  failWrite=true; sensorFrame(frame); failWrite=false;
+  assert(!received && !journal[0].count && !journal[0].high);
+  sensorFrame(frame);
+  sensorFrame("TN1,2,1800000001,H,U,0,0");
+  assert(received==2 && journal[0].count==2 && !journal[0].lastState);
+  expectedBearer=string("Bearer ")+cfg.token;
+  proof="STORED bench.01 2"; // stale receipt cannot release the first event
+  sitePoll(); assert(uploading); runUpload(); assert(journal[0].count==2);
+  ready=false; journal[0]={}; trapGatewayBegin();
+  assert(ready && journal[0].count==2 && journal[0].events[0].kind==site::BatActivity);
+  sensorFrame(frame);
+  assert(duplicates==1 && received==2 && journal[0].count==2);
+  proof="STORED bench.01 1";
+  sitePoll(); assert(uploading); runUpload(); assert(journal[0].count==1);
+  assert(journal[0].events[0].kind==trapbridge::HEARTBEAT);
+  retryAt[0]=millis(); proof="STORED bench.01 2";
+  sitePoll(); assert(uploading); runUpload();
+  assert(delivered==2 && !journal[0].count && posts==4);
+}
 struct RadioAdmin {
   bool shared_login=false;
   bool isAdmin() const { return true; }
@@ -193,9 +279,9 @@ int main() {
   std::replace(expectedCA.begin(),expectedCA.end(),'|','\n');
   trapGatewayBegin();
   assert(adminCommand("clock")=="mock UTC");
-  assert(adminCommand("rx status")=="D5-01-r5 USB setup required");
-  assert(adminCommand("ab|rx status")=="ab|D5-01-r5 USB setup required");
-  assert(adminCommand("rx status",TXT_TYPE_CLI_COMMAND)=="D5-01-r5 USB setup required");
+  assert(adminCommand("rx status")=="D5-01-r6 USB setup required");
+  assert(adminCommand("ab|rx status")=="ab|D5-01-r6 USB setup required");
+  assert(adminCommand("rx status",TXT_TYPE_CLI_COMMAND)=="D5-01-r6 USB setup required");
   while (std::getline(std::cin,line)) {
     if (line.empty()) continue;
     char reply[160]={};
@@ -243,6 +329,7 @@ int main() {
     assert(string(cfg.host)=="192.168.1.11" && cfg.port==8872 && cfg.ca==expectedCA);
     assert(nv["cfg"]==string((char*)&cfg,sizeof cfg));
     if (queued) assert(nv["j0"]==original.at("j0") && journal[0].count==1);
+    if (mode=="activity") testActivity();
   }
 }
 """

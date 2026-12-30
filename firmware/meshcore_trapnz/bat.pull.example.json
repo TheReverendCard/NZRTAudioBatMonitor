@@ -1,0 +1,7 @@
+{
+  "host": "192.168.1.20",
+  "port": 8871,
+  "ca_file": "ca.pem",
+  "token_file": "pull-token.txt",
+  "output_dir": "bat-notification-staging"
+}

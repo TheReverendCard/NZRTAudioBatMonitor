@@ -68,14 +68,19 @@ class FieldOverlay(unittest.TestCase):
 
     def test_separate_serial_sensor_and_admin_paths(self):
         self.assertIn("ReceiverChange.h", overlay.FILES)
+        self.assertIn("BatActivity.h", overlay.FILES)
         for nl in ("\n", "\r\n"):
             mesh, setup = generate(nl)
             self.assertNotIn("\n", (mesh + setup).replace(nl, ""))
-            self.assertIn("D5-01-r5", mesh)
+            self.assertIn("D5-01-r6", mesh)
             self.assertIn("strcmp(_prefs.password, ADMIN_PASSWORD) != 0", mesh)
             self.assertIn("client->permissions == PERM_ACL_READ_ONLY", mesh)
             self.assertIn("(data[4] >> 2) == TXT_TYPE_PLAIN", mesh)
-            self.assertLess(mesh.index("receivePlain("), mesh.index("client->isAdmin()"))
+            self.assertIn('#include "BatActivity.h"', mesh)
+            self.assertIn("type == PAYLOAD_TYPE_TXT_MSG && !client->shared_login", mesh)
+            self.assertEqual(mesh.count("site::receiveFieldPlain("), 1)
+            self.assertLess(mesh.index("site::receiveFieldPlain("), mesh.index("client->isAdmin()"))
+            self.assertNotIn("receiveFieldPlain(", setup)
             self.assertEqual(mesh.count("siteAdmin("), 1)
             self.assertNotIn("Serial.", mesh[mesh.index("onPeerDataRecv"):])
             self.assertNotIn("siteCommand(", mesh)

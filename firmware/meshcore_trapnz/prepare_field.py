@@ -13,7 +13,7 @@ ENV = """
 extends = env:Heltec_v3_repeater
 """
 FILES = ("BridgeCore.h", "BenchTransport.h", "Gateway.h", "SiteGateway.cpp", "SiteCore.h",
-         "ReceiverChange.h")
+         "ReceiverChange.h", "BatActivity.h")
 
 
 def admin_edits(changes, mesh):
@@ -69,12 +69,12 @@ def admin_edits(changes, mesh):
 
 def repeater_edits(changes, mesh, setup):
     edit(changes, mesh, '#include "MyMesh.h"',
-         '#include "MyMesh.h"\n#include "BenchTransport.h"')
+         '#include "MyMesh.h"\n#include "Gateway.h"\n#include "BatActivity.h"')
     # No remote login with the well-known fallback if preferences were lost.
     loaded = "  _cli.loadPrefs(_fs);"
     edit(changes, mesh, loaded, loaded + """
   if (!_prefs.password[0] || strcmp(_prefs.password, ADMIN_PASSWORD) == 0) {
-    Serial.println("D5-01-r5: set a non-default administrator password locally");
+    Serial.println("D5-01-r6: set a non-default administrator password locally");
   }""")
     # Keep existing key-based ACL logins. Reject empty and factory passwords
     # at every password-based admin login, including after a settings change.
@@ -88,7 +88,7 @@ def repeater_edits(changes, mesh, setup):
   if (type == PAYLOAD_TYPE_TXT_MSG && !client->shared_login &&
       client->permissions == PERM_ACL_READ_ONLY && len > 5 &&
       (data[4] >> 2) == TXT_TYPE_PLAIN) {
-    trapbridge::receivePlain(client->id.pub_key, data, len);
+    site::receiveFieldPlain(client->id.pub_key, data, len);
     return;
   }""")
     admin_edits(changes, mesh)

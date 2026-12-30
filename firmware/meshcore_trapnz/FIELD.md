@@ -1,19 +1,21 @@
-# D5-01-r5 for a configured Heltec V3 repeater
+# D5-01-r6 for a configured Heltec V3 repeater
 
-**Experimental upgrade only.**  This r5 build is for an existing configured repeater, including r3 and r4 installations.  Avoid r1 and r2 because the admin password check changed in r3.  Hardware validation is outstanding.  Keep the working repeater and phone companion unchanged until the checks below are possible.  This is a separate target from the v1.18 bench profiles.  The firmware adds a local store-and-forward service to [MeshCore repeater v1.19.0](https://github.com/meshcore-dev/MeshCore/tree/a2921870ce519bc05db29e1a8aa6d717ba19624c).  It leaves the upstream forwarding, radio preferences, identity, ACL and administrator commands in place.  It refuses to format SPIFFS or generate a replacement identity if loading fails.  A missing or stock default admin password requires local attention.  Existing ACL permissions still matter.
+**Optional acoustic notifications.**  Read [the bat activity guide](BAT_ACTIVITY.md) before using BA1.  The ordinary receiver.py instructions below cover TN1 only.  A working r5 deployment can keep its settings and remain on r5 for TN1.  For BA1 use the separate BatActivity-tools archive and its extended receiver, which also accepts TN1.  Drain all BA1 queues before any downgrade.  A firmware upgrade alone does not enrol a sensor.
+
+**Experimental upgrade only.**  This r6 build is for an existing configured repeater, including r3, r4 and r5 installations.  Avoid r1 and r2 because the admin password check changed in r3.  Hardware validation is outstanding.  Keep the working repeater and phone companion unchanged until the checks below are possible.  This is a separate target from the v1.18 bench profiles.  The firmware adds a local store-and-forward service to [MeshCore repeater v1.19.0](https://github.com/meshcore-dev/MeshCore/tree/a2921870ce519bc05db29e1a8aa6d717ba19624c).  It leaves the upstream forwarding, radio preferences, identity, ACL and administrator commands in place.  It refuses to format SPIFFS or generate a replacement identity if loading fails.  A missing or stock default admin password requires local attention.  Existing ACL permissions still matter.
 
 ## R5 compatibility fix
 
-A field trial reported a working `clock` command and silence for `rx status`.  The r4 handler dropped CLI data frames (type 1), even though the [MeshCore payload specification](https://github.com/meshcore-dev/MeshCore/blob/a2921870ce519bc05db29e1a8aa6d717ba19624c/docs/payloads.md) permits this type for both commands and replies.  R5 accepts it through the same authenticated repeater path as the upstream CLI.  It retains the stock echo, padding, timestamp and retry filters, the administrator and non-shared login requirements, and the optional companion command prefix.  USB settings and key reads remain local.  The r4 receiver proof and storage formats are unchanged.  Use the r5 provisioning tool for new USB setup.
+A field trial reported a working `clock` command and silence for `rx status`.  The r4 handler dropped CLI data frames (type 1), even though the [MeshCore payload specification](https://github.com/meshcore-dev/MeshCore/blob/a2921870ce519bc05db29e1a8aa6d717ba19624c/docs/payloads.md) permits this type for both commands and replies.  R5 accepts it through the same authenticated repeater path as the upstream CLI.  It retains the stock echo, padding, timestamp and retry filters, the administrator and non-shared login requirements, and the optional companion command prefix.  USB settings and key reads remain local.  The r4 receiver proof and storage formats are unchanged.  For r6 USB setup, use provision_r6.py from the matching workflow archive.  The source provision.py remains pinned to r5.  The workflow generates the r6 copy with the version check changed.
 
-After the update, log back into the existing administrator account.  Send `clock`, wait a few seconds, then send `rx status` as a new command.  Before configuration expect `D5-01-r5 USB setup required`.  If no response arrives, use the USB console at 115200 baud with carriage return and send `site version` and `site status`.  Confirm the running build before retrying any upload.  The standard MeshCore version alone cannot distinguish these revisions.
+After the update, log back into the existing administrator account.  Send `clock`, wait a few seconds, then send `rx status` as a new command.  Before configuration expect `D5-01-r6 USB setup required`.  If no response arrives, use the USB console at 115200 baud with carriage return and send `site version` and `site status`.  Confirm the running build before retrying any upload.  The standard MeshCore version alone cannot distinguish these revisions.
 
 ## Before the first update
 
 1. Confirm the board is running the Heltec WiFi LoRa 32 V3 repeater build and that its flash layout and free OTA slot match the build.  Verify a unique admin password and successful phone login.  Record the public key, radio settings, clock, route and forwarding state.  Make a private backup of the device and settings, including identity.  Keep USB recovery and the exact original firmware available.  No automatic rollback is promised.
 2. For a Wi-Fi and HTTPS check, use receiver-only setup.  For actual event tests, arrange a separate sender identity with its own key pair for synthetic events.  Keep the working administrator identity intact.  Do not grant a sensor admin rights or change your administrator to read-only.  The phone companion stays on its normal firmware.
-3. Use the D5-01-r5-Heltec-V3-OTA archive from a successful workflow.  Check SOURCE.txt against the intended commit and compare SHA256SUMS with the build log.  Use only D5-01-r5-Heltec-V3-OTA.bin for an application update.  Never feed a merged image to OTA.  This is unsuitable for a blank board.
-4. On r3 or r4 use the protected hotspot procedure in the bench section below after recording both USB keys privately.  An unconfigured r3 already supports this.  The installed firmware controls the first update.  Follow the [upstream ESP32 OTA guide](https://blog.meshcore.io/2026/04/01/esp-ota-update) in a controlled location.  Treat stock Wi-Fi as potentially open.  Use stable power and verify the device identity before uploading.  Preserve the existing partition table, NVS and SPIFFS.  Do not erase the board.  After reboot, verify the original public key, saved radio settings, forwarding, admin access and clock before provisioning.  Stop if anything changed unexpectedly.
+3. Use the D5-01-r6-Heltec-V3-OTA archive from a successful workflow.  Check SOURCE.txt against the intended commit and compare SHA256SUMS with the build log.  Use only D5-01-r6-Heltec-V3-OTA.bin for an application update.  Never feed a merged image to OTA.  This is unsuitable for a blank board.
+4. On r3, r4 or r5 use the protected hotspot procedure in the bench section below after recording both USB keys privately.  An unconfigured r3 already supports this.  The installed firmware controls the first update.  Follow the [upstream ESP32 OTA guide](https://blog.meshcore.io/2026/04/01/esp-ota-update) in a controlled location.  Treat stock Wi-Fi as potentially open.  Use stable power and verify the device identity before uploading.  Preserve the existing partition table, NVS and SPIFFS.  Do not erase the board.  After reboot, verify the original public key, saved radio settings, forwarding, admin access and clock before provisioning.  Stop if anything changed unexpectedly.
 
 ## Prepare the local receiver
 
@@ -33,27 +35,27 @@ Setup creates a private CA certificate, a three-year server certificate, server 
 
 ## Initial configuration over local USB
 
-Use a trusted terminal at 115200 baud, carriage return, with logging and local echo off.  Confirm `site version` returns `SITE OK D5-01-r5`.  Privately record the two independent keys from `site ota-key` (Wi-Fi) and `site upload-key` (web login).  Keep them out of logs.  Close the serial terminal.  The USB tool will prompt privately for SSID and Wi-Fi password.  Alternatively supply `--wifi-file` with a path to an existing private UTF-8 file containing exactly two lines, SSID then password, optionally labelled SSID= and Password=.  Never supply the MeshCore admin password to this tool.
+Use a trusted terminal at 115200 baud, carriage return, with logging and local echo off.  Confirm `site version` returns `SITE OK D5-01-r6`.  Privately record the two independent keys from `site ota-key` (Wi-Fi) and `site upload-key` (web login).  Keep them out of logs.  Close the serial terminal.  The USB tool will prompt privately for SSID and Wi-Fi password.  Alternatively supply `--wifi-file` with a path to an existing private UTF-8 file containing exactly two lines, SSID then password, optionally labelled SSID= and Password=.  Never supply the MeshCore admin password to this tool.
 
-In another PowerShell window in the same directory use the same root and IP values.  This first check authorises zero senders.  If already provisioned with peers on r3 or r4, keep them and run the new receiver software in the existing directory.  The configuration and queue formats have not changed.
+In another PowerShell window in the same directory use the same root and IP values.  This first check authorises zero senders.  If already provisioned with peers on r3, r4 or r5, keep them and run the new receiver software in the existing directory.  The configuration and queue formats have not changed.
 
 ```powershell
 $root = Join-Path $env:LOCALAPPDATA 'D5-receiver'
 $ip = '192.168.1.20'
 $port = Read-Host 'Verified gateway COM port'
-python provision.py --serial $port --config-dir $root --host $ip --receiver-only
+python provision_r6.py --serial $port --config-dir $root --host $ip --receiver-only
 ```
 
-After a confirmed save, reboot manually.  Verify `site status` says ready.  In the app, log into the repeater as administrator.  In Remote Administration → Command Line send `rx check`, wait for the reply, then send `rx status` until the test completes.  Expect `D5-01-r5 active`, the intended address, `peers=0 q=0 check=200`.  This tests the configured connection without submitting an event.  Reboot and repeat.  A check result resets on boot.  Before initial setup, `rx status` should return `D5-01-r5 USB setup required`.
+After a confirmed save, reboot manually.  Verify `site status` says ready.  In the app, log into the repeater as administrator.  In Remote Administration → Command Line send `rx check`, wait for the reply, then send `rx status` until the test completes.  Expect `D5-01-r6 active`, the intended address, `peers=0 q=0 check=200`.  This tests the configured connection without submitting an event.  Reboot and repeat.  A check result resets on boot.  Before initial setup, `rx status` should return `D5-01-r6 USB setup required`.
 
 When a separate sensor is available, close the serial console and use the same configuration with the sensor binding.  Re-supply all existing bindings in their original order before appending another.
 
 ```powershell
 $key = Read-Host 'Full 64-hex public key of the separate sensor'
-python provision.py --serial $port --config-dir $root --host $ip --peer "$key=trial-01"
+python provision_r6.py --serial $port --config-dir $root --host $ip --peer "$key=trial-01"
 ```
 
-After confirmed save, reboot manually.  Expect `site status` to show ready.  As an administrator use `setperm <full-sensor-public-key> 1` in MeshCore for that same key.  Wait for the ACL to save, then verify with USB `get acl` after a reboot.  Only explicitly bound read-only peers can submit private plain-text TN1 messages.  Group posts, shared logins, admin commands and unmapped identities are excluded.  The USB tool can rotate Wi-Fi and token or append bindings.  Keep the existing order, key and ID pairs, address, port and CA.  Use the following procedure for receiver changes.  Keep secrets off GitHub.  NVS and USB require physical protection.
+After confirmed save, reboot manually.  Expect `site status` to show ready.  As an administrator use `setperm <full-sensor-public-key> 1` in MeshCore for that same key.  Wait for the ACL to save, then verify with USB `get acl` after a reboot.  Only explicitly bound read-only peers can submit private plain-text TN1 or BA1 messages.  Group posts, shared logins, admin commands and unmapped identities are excluded.  The USB tool can rotate Wi-Fi and token or append bindings.  Keep the existing order, key and ID pairs, address, port and CA.  Use the following procedure for receiver changes.  Keep secrets off GitHub.  NVS and USB require physical protection.
 
 ## Change the receiver address, port or certificate from the app
 
@@ -64,7 +66,7 @@ Use the same private receiver directory and bearer token throughout.  A differen
 ```powershell
 $next = '192.168.1.30'
 python receiver.py rotate --dir $root --host $next
-python provision.py --admin-plan --config-dir $root --host $next
+python provision_r6.py --admin-plan --config-dir $root --host $next
 python receiver.py serve --dir $root --host $next
 ```
 

@@ -54,25 +54,47 @@ jobs:
           python-version: '3.12'
       - name: Exercise USB configuration, queue and local HTTPS receiver
         run: |
-          python -m pip install platformio==6.1.18 cryptography
+          python -m pip install platformio==6.1.18 cryptography tzdata 'paho-mqtt>=2,<3'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mosquitto
+          command -v mosquitto
           c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_site.cpp -o /tmp/site-test
           /tmp/site-test
-          python -B -m unittest -v test_receiver test_provision test_field_overlay test_device
-      - name: Build D5-01-r5 from the configured repeater upgrade profile
+          python -B -m unittest -v test_receiver test_provision test_field_overlay test_device test_bat_receiver test_bat_pull test_bat_mqtt test_bat_broker
+      - name: Package optional notification tools independently of radio firmware
+        run: |
+          docker compose version
+          BAT_CONFIG_DIR=/tmp/bat-private BAT_DATA_DIR=/tmp/bat-data docker compose -f compose.bat.yaml config -q
+          mkdir -p /tmp/notifications
+          cp bat_receiver.py receiver.py bat_pull.py bat_mqtt.py bat.*.example.json Dockerfile.bat Dockerfile.bat.dockerignore compose.bat.yaml BAT_ACTIVITY.md /tmp/notifications/
+          cd /tmp/notifications
+          echo "$GITHUB_SHA" > SOURCE.txt
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BatActivity-tools
+          path: /tmp/notifications/
+          if-no-files-found: error
+      - name: Build D5-01-r6 from the configured repeater upgrade profile
         run: |
           git clone --branch repeater-v1.19.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-site
           python prepare_field.py /tmp/meshcore-site --check
           python prepare_field.py /tmp/meshcore-site
           pio run -d /tmp/meshcore-site -e site_heltec_v3
           mkdir -p /tmp/d5
-          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r5-Heltec-V3-OTA.bin
-          cp receiver.py provision.py FIELD.md /tmp/d5/
+          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r6-Heltec-V3-OTA.bin
+          cp receiver.py FIELD.md BAT_ACTIVITY.md BatActivity.h BridgeCore.h /tmp/d5/
+          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r6.
+          grep -Fq 'b"SITE OK D5-01-r5"' provision.py
+          sed 's/D5-01-r5/D5-01-r6/g' provision.py > /tmp/d5/provision_r6.py
+          python -B /tmp/d5/provision_r6.py --help > /dev/null
           cd /tmp/d5
           echo "$GITHUB_SHA" > SOURCE.txt
-          sha256sum *.bin *.py *.md SOURCE.txt > SHA256SUMS
+          sha256sum *.bin *.py *.md *.h SOURCE.txt > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: D5-01-r5-Heltec-V3-OTA
+          name: D5-01-r6-Heltec-V3-OTA
           path: /tmp/d5/
           if-no-files-found: error

@@ -9,6 +9,8 @@
 #include "Gateway.h"
 #include <mbedtls/md.h>
 #include "ReceiverChange.h"
+#include "BatActivity.h"
+#include "BenchTransport.h"
 
 namespace {
 using namespace site;
@@ -179,7 +181,7 @@ void runUpload() {
     if (probe) code=proveReceiver(hash,confirmation);
     else {
       char body[320];
-      code=payload(event,peers[i].id,body,sizeof body) ? request(false,body,reply,len) : -100;
+      code=fieldPayload(event,peers[i].id,body,sizeof body) ? request(false,body,reply,len) : -100;
     }
   }
   WiFi.mode(WIFI_OFF);
@@ -242,12 +244,12 @@ void trapGatewayBegin() {
   if (!mutex || nvs_open("d501",NVS_READWRITE,&storeHandle)!=ESP_OK) return;
   if (!prepareKey("ap",otaKey) || !prepareKey("upload",uploadKey) || !strcmp(otaKey,uploadKey)) {
     otaKey[0]=uploadKey[0]=0;
-    Serial.println("D5-01-r5 OTA keys unavailable");
+    Serial.println("D5-01-r6 OTA keys unavailable");
   }
   ReadResult result=loadItem("cfg",cfg);
   if (result==MISSING) {
     writable=true;
-    Serial.println("D5-01-r5 waiting for USB configuration");
+    Serial.println("D5-01-r6 waiting for USB configuration");
     return;
   }
   if (result!=GOOD || !valid(cfg,peers)) return;
@@ -261,12 +263,27 @@ void trapGatewayBegin() {
   trapGatewayStatus();
 }
 
+void site::receiveFieldPlain(const uint8_t *peer, const uint8_t *data, size_t len) {
+  if (!peer || !data || len<9) return;
+  if (memcmp(data+5,"BA1,",4)) {
+    trapbridge::receivePlain(peer,data,len);
+    return;
+  }
+  // Skip MeshCore's timestamp and flags. Only trailing zero padding is valid.
+  while (len>9 && !data[len-1]) --len;
+  char text[BatFrameSize];
+  if (len-5>=sizeof text || memchr(data+5,0,len-5)) return;
+  memcpy(text,data+5,len-5);
+  text[len-5]=0;
+  trapGatewayReceive(peer,text);
+}
+
 void trapGatewayReceive(const uint8_t *peer, const char *text) {
   if (!ready) return;
   const int i=lookup(peers,cfg.count,peer);
   Event event={};
   Guard lock;
-  if (i<0 || !parse(text,event) || event.kind==BAIT) { ++rejected; return; }
+  if (i<0 || !parseField(text,event) || event.kind==BAIT) { ++rejected; return; }
   Journal next=journal[i];
   Intake intake=append(next,event);
   if (intake==DUPLICATE) ++duplicates;
@@ -284,7 +301,7 @@ void sitePoll() {
   }
   if (expired) {
     // Resume normal repeating and delivery with a fresh Wi-Fi stack.
-    Serial.println("D5-01-r5 OTA session expired");
+    Serial.println("D5-01-r6 OTA session expired");
     ESP.restart();
     return;
   }
@@ -336,7 +353,7 @@ void siteCommand(char *command, char *reply, size_t n) {
   snprintf(reply,n,"SITE ERR");
   if (strncmp(command,"site ",5)) return;
   char *s=command+5;
-  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r5"); return; }
+  if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r6"); return; }
   if (!mutex) return;
   Guard lock;
   if (!strcmp(s,"status")) {
@@ -374,7 +391,7 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
   Guard lock;
   const char *s=command+3;
   if (!ready || saved) {
-    snprintf(reply,n,"D5-01-r5 %s",saved?"reboot":writable?"USB setup required":"fault");
+    snprintf(reply,n,"D5-01-r6 %s",saved?"reboot":writable?"USB setup required":"fault");
     return;
   }
   if (!uploading && change.expired(millis())) change.clear();
@@ -388,7 +405,7 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
     if (change.phase==ReceiverChange::IDLE) {
       char hash[65]={};
       fingerprint(cfg.ca,hash);
-      snprintf(reply,n,"D5-01-r5 active %s:%u CA %.16s peers=%u q=%u check=%d",
+      snprintf(reply,n,"D5-01-r6 active %s:%u CA %.16s peers=%u q=%u check=%d",
                cfg.host,unsigned(cfg.port),hash,unsigned(cfg.count),queued,lastCheck);
     } else if (change.phase==ReceiverChange::VERIFIED) {
       snprintf(reply,n,"RX verified %s:%u -> %s:%u CA %.16s q=%u confirm: rx %s %s",

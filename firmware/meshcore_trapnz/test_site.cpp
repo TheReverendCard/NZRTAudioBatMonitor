@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "ReceiverChange.h"
+#include "BatActivity.h"
 #include <cassert>
 #include <string>
 using namespace site;
@@ -9,7 +10,51 @@ static bool apply(Config &c, std::string cmd) {
   return stage(c,&cmd[0]);
 }
 
+static void testBatActivity() {
+  char frame[BatFrameSize], body[320];
+  Event e={};
+  assert(encodeBatActivity(UINT32_MAX,2145916799,6000,frame,sizeof frame));
+  assert(!strcmp(frame,"BA1,4294967295,2145916799,6000"));
+  assert(parseField(frame,e) && e.seq==UINT32_MAX && e.mv==6000);
+  assert(!encodeBatActivity(UINT32_MAX,2145916799,6000,frame,sizeof frame-1) && !frame[0]);
+  assert(!encodeBatActivity(1,1798700000,0,nullptr,0));
+  assert(!encodeBatActivity(0,1798700000,3400,frame,sizeof frame));
+  assert(!encodeBatActivity(1,1798700000,65536,frame,sizeof frame));
+  for (const char *bad: {"BA1,", "BA1,1", "BA1,1,1798700000", "BA1,1,1798700000,",
+                         "BA1,01,1798700000,0", "BA1,4294967296,1798700000,0",
+                         "BA1,0,1798700000,0", "BA1,1,1704067199,0", "BA1,1,2145916800,0",
+                         "BA1,1,1798700000,999", "BA1,1,1798700000,6001",
+                         "BA1,1,1798700000,-1", "BA1,1,1798700000,00",
+                         "BA1,1,1798700000,0,1", "BA1,1,1798700000,0\n",
+                         "BA1,1,1798700000,H,U,0,0", "TN1,1,1798700000,A,U,0,0"}) {
+    assert(!parseField(bad,e));
+  }
+  assert(encodeBatActivity(13,1798700000,3805,frame,sizeof frame));
+  assert(!strcmp(frame,"BA1,13,1798700000,3805"));
+  assert(!trapbridge::parse(frame,e)); // Trap.NZ never interprets BA1
+  assert(parseField(frame,e) && e.kind==BatActivity && !e.state && !e.bait);
+  assert(!trapbridge::payload(e,"bat.1",body,sizeof body));
+  assert(!fieldPayload(e,"bad/id",body,sizeof body));
+  assert(!fieldPayload(e,"bat.1",body,16));
+  assert(fieldPayload(e,"bat.1",body,sizeof body));
+  assert(!strcmp(body,"{\"sensor_id\":\"bat.1\",\"date\":\"2026-12-31T06:53:20Z\","
+                      "\"event\":\"BatActivity\",\"network\":\"MeshCore\",\"sequence\":13,"
+                      "\"battery_voltage\":3.805}"));
+  e.state=1;
+  assert(!fieldPayload(e,"bat.1",body,sizeof body));
+  e.state=0; e.bait=1;
+  assert(!fieldPayload(e,"bat.1",body,sizeof body));
+  assert(parseField("BA1,14,1704067200,0",e) && fieldPayload(e,"bat.1",body,sizeof body));
+  assert(!strcmp(body,"{\"sensor_id\":\"bat.1\",\"date\":\"2024-01-01T00:00:00Z\","
+                      "\"event\":\"BatActivity\",\"network\":\"MeshCore\",\"sequence\":14}"));
+  assert(parseField("TN1,15,1798700000,H,U,0,0",e) && e.kind==HEARTBEAT);
+  char original[320];
+  assert(fieldPayload(e,"bat.1",body,sizeof body) &&
+         trapbridge::payload(e,"bat.1",original,sizeof original) && !strcmp(body,original));
+}
+
 int main() {
+  testBatActivity();
   Maintenance window={};
   assert(!window.chunk(1) && !window.expired(600000));
   window.active=true;
