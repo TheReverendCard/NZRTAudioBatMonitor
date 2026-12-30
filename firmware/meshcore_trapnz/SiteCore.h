@@ -43,7 +43,7 @@ inline bool privateIP(const char *s) {
 }
 
 inline bool valid(const Config &c, Peer *peers) {
-  if (c.version!=Version || !c.count || c.count>MaxSensors || !c.port ||
+  if (c.version!=Version || c.count>MaxSensors || !c.port ||
       c.ssid[32] || !c.ssid[0] || c.wifi[63] || strlen(c.wifi)<8 ||
       c.host[15] || !privateIP(c.host) || c.token[64] || c.ca[1800]) return false;
   bool any=false;
@@ -61,7 +61,7 @@ inline bool valid(const Config &c, Peer *peers) {
     if (d.id[48] || d.key[64]) return false;
     bindings[i]={d.key,d.id};
   }
-  return configure(peers,bindings,c.count);
+  return !c.count || configure(peers,bindings,c.count);
 }
 
 // Never retarget a queue or reset its replay window during USB provisioning.

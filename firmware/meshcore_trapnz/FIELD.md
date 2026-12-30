@@ -1,17 +1,17 @@
-# D5-01-r3 for a configured Heltec V3 repeater
+# D5-01-r4 for a configured Heltec V3 repeater
 
-**Experimental upgrade only.**  Use r3.  Discard earlier D5-01 builds because the admin password check has changed.  Hardware validation is outstanding.  Keep the working repeater and phone companion unchanged until the checks below are possible.  This is a separate target from the v1.18 bench profiles.  The firmware adds a local store-and-forward service to [MeshCore repeater v1.19.0](https://github.com/meshcore-dev/MeshCore/tree/a2921870ce519bc05db29e1a8aa6d717ba19624c).  It leaves the upstream forwarding, radio preferences, identity, ACL and administrator commands in place.  It refuses to format SPIFFS or generate a replacement identity if loading fails.  A missing or stock default admin password requires local attention.  Existing ACL permissions still matter.
+**Experimental upgrade only.**  This r4 build is for an existing configured repeater, including r3 installations.  Avoid r1 and r2 because the admin password check changed in r3.  Hardware validation is outstanding.  Keep the working repeater and phone companion unchanged until the checks below are possible.  This is a separate target from the v1.18 bench profiles.  The firmware adds a local store-and-forward service to [MeshCore repeater v1.19.0](https://github.com/meshcore-dev/MeshCore/tree/a2921870ce519bc05db29e1a8aa6d717ba19624c).  It leaves the upstream forwarding, radio preferences, identity, ACL and administrator commands in place.  It refuses to format SPIFFS or generate a replacement identity if loading fails.  A missing or stock default admin password requires local attention.  Existing ACL permissions still matter.
 
 ## Before the first update
 
 1. Confirm the board is running the Heltec WiFi LoRa 32 V3 repeater build and that its flash layout and free OTA slot match the build.  Verify a unique admin password and successful phone login.  Record the public key, radio settings, clock, route and forwarding state.  Make a private backup of the device and settings, including identity.  Keep USB recovery and the exact original firmware available.  No automatic rollback is promised.
-2. Arrange a second sender identity with its own key pair for synthetic events.  Keep the working administrator identity intact.  Do not grant a sensor admin rights or change your administrator to read-only.  The phone companion stays on its normal firmware.
-3. Use the D5-01-r3-Heltec-V3-OTA archive from a successful workflow.  Check SOURCE.txt against the intended commit and compare SHA256SUMS with the build log.  Use only D5-01-r3-Heltec-V3-OTA.bin for an application update.  Never feed a merged image to OTA.  This is unsuitable for a blank board.
-4. The installed firmware controls the first update.  Follow the [upstream ESP32 OTA guide](https://blog.meshcore.io/2026/04/01/esp-ota-update) in a controlled location.  Treat stock Wi-Fi as potentially open.  Use stable power and verify the device identity before uploading.  Preserve the existing partition table, NVS and SPIFFS.  Do not erase the board.  After reboot, verify the original public key, saved radio settings, forwarding, admin access and clock before provisioning.  Stop if anything changed unexpectedly.
+2. For a Wi-Fi and HTTPS check, use receiver-only setup.  For actual event tests, arrange a separate sender identity with its own key pair for synthetic events.  Keep the working administrator identity intact.  Do not grant a sensor admin rights or change your administrator to read-only.  The phone companion stays on its normal firmware.
+3. Use the D5-01-r4-Heltec-V3-OTA archive from a successful workflow.  Check SOURCE.txt against the intended commit and compare SHA256SUMS with the build log.  Use only D5-01-r4-Heltec-V3-OTA.bin for an application update.  Never feed a merged image to OTA.  This is unsuitable for a blank board.
+4. On r3 use the protected hotspot procedure in the bench section below after recording both USB keys privately.  An unconfigured r3 already supports this.  The installed firmware controls the first update.  Follow the [upstream ESP32 OTA guide](https://blog.meshcore.io/2026/04/01/esp-ota-update) in a controlled location.  Treat stock Wi-Fi as potentially open.  Use stable power and verify the device identity before uploading.  Preserve the existing partition table, NVS and SPIFFS.  Do not erase the board.  After reboot, verify the original public key, saved radio settings, forwarding, admin access and clock before provisioning.  Stop if anything changed unexpectedly.
 
 ## Prepare the local receiver
 
-Use Python 3.12.  Reserve a stable private IPv4 address for the receiver.  Place its files in a new directory under a private, non-synced parent outside the repository.  Only allow TCP 8771 on a trusted LAN from the gateway.  The gateway needs a compatible 2.4 GHz Wi-Fi network, routing to the receiver and the correct system time for TLS.  Check the MeshCore clock after power loss.  The uploader attempts network time if the clock predates 2024.
+Use Python 3.12.  Use the receiver computer’s current private IPv4 address.  A DHCP reservation is helpful but optional.  If its address changes, follow the migration procedure below.  Place its files in a new directory under a private, non-synced parent outside the repository.  Only allow TCP 8771 on a trusted LAN from the gateway.  The gateway needs a compatible 2.4 GHz Wi-Fi network, routing to the receiver and the correct system time for TLS.  Check the MeshCore clock after power loss.  The uploader attempts network time if the clock predates 1 December 2026, including the March 2026 fallback.  If network time is unavailable, sync the clock from the administrator app.
 
 In PowerShell, from the extracted archive, substitute your own receiver address and verified USB port.  Set up the receiver once and leave the server running.
 
@@ -25,21 +25,50 @@ python receiver.py serve --dir $root --host $ip
 
 Setup creates a private CA certificate, a three-year server certificate, server key and bearer token.  Keep this directory private and backed up.  No CA signing key is saved.  The gateway receives only the CA and token from these files.  The database is local SQLite.  No provider endpoint or Trap.NZ credential is used.
 
-## Configure once over local USB
+## Initial configuration over local USB
 
-Use a trusted terminal at 115200 baud, carriage return, with logging and local echo off.  Confirm `site version` returns `SITE OK D5-01-r3`.  Privately record the two independent keys from `site ota-key` (Wi-Fi) and `site upload-key` (web login).  Keep them out of logs.  Close the serial terminal.  The USB tool will prompt privately for SSID and Wi-Fi password.  Alternatively supply `--wifi-file` with a path to an existing private UTF-8 file containing exactly two lines, SSID then password, optionally labelled SSID= and Password=.  Never supply the MeshCore admin password to this tool.
+Use a trusted terminal at 115200 baud, carriage return, with logging and local echo off.  Confirm `site version` returns `SITE OK D5-01-r4`.  Privately record the two independent keys from `site ota-key` (Wi-Fi) and `site upload-key` (web login).  Keep them out of logs.  Close the serial terminal.  The USB tool will prompt privately for SSID and Wi-Fi password.  Alternatively supply `--wifi-file` with a path to an existing private UTF-8 file containing exactly two lines, SSID then password, optionally labelled SSID= and Password=.  Never supply the MeshCore admin password to this tool.
 
-In another PowerShell window in the same directory use the same root and IP values.
+In another PowerShell window in the same directory use the same root and IP values.  This first check authorises zero senders.  If already provisioned with peers on r3, keep them and run the new receiver software in the existing directory.  The configuration and queue formats have not changed.
 
 ```powershell
 $root = Join-Path $env:LOCALAPPDATA 'D5-receiver'
 $ip = '192.168.1.20'
 $port = Read-Host 'Verified gateway COM port'
+python provision.py --serial $port --config-dir $root --host $ip --receiver-only
+```
+
+After a confirmed save, reboot manually.  Verify `site status` says ready.  In the app, log into the repeater as administrator.  In Remote Administration → Command Line send `rx check`, wait for the reply, then send `rx status` until the test completes.  Expect `D5-01-r4 active`, the intended address, `peers=0 q=0 check=200`.  This tests the configured connection without submitting an event.  Reboot and repeat.  A check result resets on boot.  Before initial setup, `rx status` should return `D5-01-r4 USB setup required`.
+
+When a separate sensor is available, close the serial console and use the same configuration with the sensor binding.  Re-supply all existing bindings in their original order before appending another.
+
+```powershell
 $key = Read-Host 'Full 64-hex public key of the separate sensor'
 python provision.py --serial $port --config-dir $root --host $ip --peer "$key=trial-01"
 ```
 
-After confirmed save, reboot manually.  Expect `site status` to show ready.  As an administrator use `setperm <full-sensor-public-key> 1` in MeshCore for that same key.  Wait for the ACL to save, then verify with USB `get acl` after a reboot.  Only explicitly bound read-only peers can submit private plain-text TN1 messages.  Group posts, shared logins, admin commands and unmapped identities are excluded.  The USB tool can rotate Wi-Fi and token or append bindings.  Keep the existing order, key and ID pairs, address, port and CA.  Receiver migration or certificate replacement needs separate planning.  Keep secrets off GitHub.  NVS and USB require physical protection.
+After confirmed save, reboot manually.  Expect `site status` to show ready.  As an administrator use `setperm <full-sensor-public-key> 1` in MeshCore for that same key.  Wait for the ACL to save, then verify with USB `get acl` after a reboot.  Only explicitly bound read-only peers can submit private plain-text TN1 messages.  Group posts, shared logins, admin commands and unmapped identities are excluded.  The USB tool can rotate Wi-Fi and token or append bindings.  Keep the existing order, key and ID pairs, address, port and CA.  Use the following procedure for receiver changes.  Keep secrets off GitHub.  NVS and USB require physical protection.
+
+## Change the receiver address, port or certificate from the app
+
+Use the same private receiver directory and bearer token throughout.  A different machine needs a secure transfer of that directory, including the SQLite database, with both servers stopped.  Verify the database and keep a private backup before proceeding.  Only run one copy.  A fresh setup with a different token cannot prove continuity.  Never put the token, password, private key or database in a radio message or a repository.
+
+1. Confirm the new address belongs to the receiver.  Allow the gateway through the local firewall at that address.  Stop the receiver with Ctrl+C.  Run the following in the archive directory.  Substitute the destination address.  Use the same address for a certificate renewal.  For a port-only change skip rotation, and supply the same new `--port` to both `serve` and `--admin-plan`.
+
+```powershell
+$next = '192.168.1.30'
+python receiver.py rotate --dir $root --host $next
+python provision.py --admin-plan --config-dir $root --host $next
+python receiver.py serve --dir $root --host $next
+```
+
+2. Keep the expected 16-character CA fingerprint visible.  The plan reads the public CA only and sends nothing.  In the MeshCore app use your own administrator login.  Send the generated lines individually in order, waiting for a reply after each.  Use a different timestamp for each command.  Start with `rx begin <address> <port>`.  Upload numbered `rx ca` lines exactly, preserving case and punctuation.  An identical line can be repeated if its reply was lost.  If retaining the current CA you may omit **all** CA lines.  Partial certificates will fail verification.
+3. Send `rx test`, then `rx status`.  If testing is still in progress, wait and repeat the status command.  The gateway checks HTTPS against the proposed CA, then sends only a random challenge to `/mesh-check`.  It verifies a response bound to the existing token, CA and actual listening address and port.  No bearer header or event goes to the candidate.  The old receiver software lacks this endpoint.  Upgrade the Python tools together.
+4. Compare the address, port and fingerprint with the computer before using the one-time confirmation from `rx status`.  With an empty queue, send `rx apply <code>`.  With pending records, **only** send `rx move <code>` if you intend to forward all pending records to this same receiver at its new address.  If the queue changed from empty to nonempty, ask for status again.  A successful reply says `RX saved`.  Confirm with `rx status`, reboot and run `rx check` again.  A lost reply is a reason to read status before retrying.
+5. To abandon a staged change, send `rx cancel` after any running probe returns.  A restart or ten-minute deadline from `rx begin` also discards an uncommitted change.  To retry a failed connection use `rx test` again, or cancel and begin again to correct the address or certificate.  Only the initiating admin can finish a transaction.  Uploads pause during staging.  Repeating and sensor intake continue up to the usual queue limits.  USB writes and OTA must wait.  A single configuration write changes only the receiver fields.  No journal or peer entry is rewritten.
+6. To undo a certificate rotation, stop the Python receiver, run `python receiver.py rollback --dir $root` and restart it on the previous address if still available.  If the gateway already saved the change, generate a new plan for the restored address and repeat the verified switch.  A server rollback alone cannot restore the gateway.  If the previous IP is unavailable, rotate again for a reachable private address.
+
+In `rx status`, `check=200` indicates a successful active check or verified switch since boot.  `check=0` means no completed check yet.  During migration a failed test reports `result`.  Check the network and clock first.  Code -106 indicates a local digest error and -107 indicates an invalid receiver proof.  A save failure requires checking the active address after reboot.  Neither a CA nor an address can be overridden by an ordinary USB reconfiguration.
 
 ## Bench test, then range test
 

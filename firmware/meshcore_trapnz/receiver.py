@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Local TN1 HTTPS sink. Keep the data directory in a private, non-synced user folder."""
+"""Local TN1 HTTPS sink. Keep the directory private and stop serving before rotate or rollback."""
 import argparse
 import datetime as dt
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -21,7 +23,15 @@ def local_address(host):
     return ip
 
 
-def setup(root, host):
+def private_write(path, data):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                           getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def issue_tls(root, host):
     """Create a unique CA for just this server. Do not retain the CA signing key."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization as ser
@@ -58,11 +68,78 @@ def setup(root, host):
         "server.pem": server.public_bytes(ser.Encoding.PEM),
         "server.key": key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8,
                                         ser.NoEncryption()),
-        "token.txt": secrets.token_hex(32).encode("ascii"),
     }.items():
-        with os.fdopen(os.open(root / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                               getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
-            f.write(data)
+        private_write(root / filename, data)
+
+
+def setup(root, host):
+    issue_tls(root, host)
+    private_write(root / "token.txt", secrets.token_hex(32).encode("ascii"))
+
+
+def read_token(root):
+    token = (root / "token.txt").read_bytes()
+    if not re.fullmatch(b"[0-9a-f]{64}", token):
+        raise ValueError("Invalid receiver token file")
+    return token
+
+
+def exclusive_receiver(root):
+    # Hold an OS-backed lock for the lifetime of serve, rotate or rollback.
+    # Use a separate empty file so read-only event listing remains available.
+    lock = sqlite3.connect(root / ".receiver.lock", timeout=0, check_same_thread=False)
+    try:
+        lock.execute("BEGIN EXCLUSIVE")
+    except sqlite3.Error as exc:
+        lock.close()
+        raise ValueError("Stop the receiver before changing its certificates") from exc
+    return lock
+
+
+def tls_history(root):
+    try:
+        names = json.loads((root / "active-tls.json").read_bytes())
+    except FileNotFoundError:
+        return ["."]
+    if (not isinstance(names, list) or names[:1] != ["."] or
+            any(not isinstance(name, str) or not re.fullmatch(r"tls-[0-9a-f]{16}", name)
+                or (root / name).is_symlink() for name in names[1:])):
+        raise ValueError("Invalid TLS history")
+    return names
+
+
+def active_tls(root):
+    """Directory containing the active ca.pem, server.pem and server.key."""
+    root = Path(root)
+    return root / tls_history(root)[-1]
+
+
+def tls_context(folder):
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(folder / "server.pem", folder / "server.key")
+    return tls
+
+
+def change_tls(root, host=None):
+    """Offline rotation. Without a host restore the preceding certificate set."""
+    with closing(exclusive_receiver(root)):
+        read_token(root)
+        names = tls_history(root)
+        if host is None:
+            if len(names) == 1:
+                raise ValueError("No prior certificates to restore")
+            names.pop()
+        else:
+            names.append("tls-" + secrets.token_hex(8))
+            issue_tls(root / names[-1], host)
+        target = root / names[-1]
+        tls_context(target)
+        ssl.create_default_context(cafile=str(target / "ca.pem"))
+        tmp = root / (".active-" + secrets.token_hex(8))
+        private_write(tmp, json.dumps(names).encode("ascii"))
+        os.replace(tmp, root / "active-tls.json")
+        return target
 
 
 def unique_keys(pairs):
@@ -117,6 +194,15 @@ def persist(database, sensor, seq, date, body):
         return status  # SQLite transaction has committed before the receipt is sent.
 
 
+def probe_proof(token, nonce, ca_pem, host, port):
+    """Bind the proof to the active trust anchor and actual listening address."""
+    canonical = ca_pem.replace(b"\r\n", b"\n").rstrip(b"\n") + b"\n"
+    digest = hashlib.sha256(canonical).hexdigest().encode("ascii")
+    message = (b"D5-01-r4 receiver " + nonce + b" " + digest + b" " +
+               f"{host}:{port}".encode("ascii"))
+    return hmac.new(token, message, "sha256").hexdigest().encode("ascii")
+
+
 class EventHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Never log user-controlled request text, headers or credentials.
@@ -141,6 +227,14 @@ class EventHandler(BaseHTTPRequestHandler):
             return self.reply(400)
         if not 0 < size <= 512:
             return self.reply(413)
+        if self.path == "/mesh-check":
+            if self.headers.get_all("Content-Type") != ["text/plain"]:
+                return self.reply(415)
+            if "Authorization" in self.headers or not re.fullmatch(rb"[0-9a-f]{32}", body):
+                return self.reply(400)
+            proof = probe_proof(self.server.token, body, self.server.ca_pem,
+                                *self.server.server_address)
+            return self.reply(200, proof)
         if self.path != "/mesh-event":
             return self.reply(404)
         auth = self.headers.get_all("Authorization", [])
@@ -165,13 +259,20 @@ class Receiver(HTTPServer):
     """One gateway at a time. Keep the listener on a trusted, firewalled LAN."""
     def __init__(self, root, host, port=8771):
         ip = local_address(host)
-        token = (root / "token.txt").read_bytes()
-        if not re.fullmatch(b"[0-9a-f]{64}", token):
-            raise ValueError("Invalid receiver token file")
-        self.auth = b"Bearer " + token
-        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.tls.load_cert_chain(root / "server.pem", root / "server.key")
+        self.lock = exclusive_receiver(root)
+        try:
+            self.load_receiver(root)
+            super().__init__((str(ip), port), EventHandler)
+        except BaseException:
+            self.lock.close()
+            raise
+
+    def load_receiver(self, root):
+        self.token = read_token(root)
+        self.auth = b"Bearer " + self.token
+        folder = active_tls(root)
+        self.tls = tls_context(folder)
+        self.ca_pem = (folder / "ca.pem").read_bytes()
         self.database = root / "events.sqlite3"
         with closing(sqlite3.connect(self.database)) as db:
             db.execute("PRAGMA journal_mode=DELETE")
@@ -180,7 +281,12 @@ class Receiver(HTTPServer):
                sensor_id TEXT NOT NULL, sequence INTEGER NOT NULL, date TEXT NOT NULL,
                body BLOB NOT NULL, received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                PRIMARY KEY(sensor_id,sequence))""")
-        super().__init__((str(ip), port), EventHandler)
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            self.lock.close()
 
     def get_request(self):
         sock, addr = super().get_request()
@@ -202,9 +308,9 @@ def list_events(root):
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("action", choices=["setup", "serve", "list"])
+    cli.add_argument("action", choices=["setup", "serve", "list", "rotate", "rollback"])
     cli.add_argument("--dir", type=Path, required=True, help="Private, new directory for setup")
-    cli.add_argument("--host", help="Stable LAN IPv4 address for setup and serve")
+    cli.add_argument("--host", help="Stable LAN IPv4 address for setup, serve and rotate")
     cli.add_argument("--port", type=int, default=8771)
     args = cli.parse_args(argv)
     if args.action == "list":
@@ -212,8 +318,15 @@ def main(argv=None):
             return list_events(args.dir)
         except sqlite3.Error:
             cli.error("Cannot read events.sqlite3. Check the directory and start the receiver first.")
-    if not args.host:
-        cli.error("--host is required for setup and serve")
+    if args.action != "rollback" and not args.host:
+        cli.error("--host is required for setup, serve and rotate")
+    if args.action in ("rotate", "rollback"):
+        try:
+            active = change_tls(args.dir, args.host if args.action == "rotate" else None)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            cli.error(str(exc))
+        print(f"Active CA is {active / 'ca.pem'}. Restart using its matching address.")
+        return
     if args.action == "setup":
         setup(args.dir, args.host)
         print("Created private receiver files. Share only ca.pem and token.txt with your gateway.")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "SiteCore.h"
+#include "ReceiverChange.h"
 #include <cassert>
 #include <string>
 using namespace site;
@@ -32,7 +32,10 @@ int main() {
   assert(apply(c,"ca 2d2d2d2d2d424547494e2043455254494649434154452d2d2d2d2d0a"));
   assert(apply(c,"ca "+std::string(80,'4')));
   assert(apply(c,"ca 0a2d2d2d2d2d454e442043455254494649434154452d2d2d2d2d0a"));
+  assert(valid(c,peers)); // explicit receiver-only commit, no sensor authority
+  Config empty=c;
   assert(apply(c,"peer "+std::string(64,'b')+" sensor_1"));
+  assert(compatible(empty,c) && !compatible(c,empty));
   assert(valid(c,peers));
   Config next=c;
   assert(apply(next,"peer "+std::string(64,'c')+" sensor_2"));
@@ -74,5 +77,52 @@ int main() {
   assert(!acceptReceipt(j,12,200,msg,n));
   assert(acceptReceipt(j,11,201,"STORED sensor_1 11",n));
   assert(!j.count && j.lastState==2 && j.high==12 && append(j,e)==DUPLICATE);
-  puts("D5-01 configuration and receipt tests passed");
+  ReceiverChange rx={};
+  uint8_t admin[32]={1}, other[32]={2};
+  const uint32_t t=UINT32_MAX-5000;
+  assert(!rx.begin(admin,"8.8.8.8",8771,t));
+  assert(!rx.begin(admin,"10.0.0.2",65536,t));
+  assert(!rx.begin(admin,"10.0.0.2",0,t));
+  assert(rx.begin(admin,"10.0.0.2",8771,t));
+  assert(!rx.begin(other,"10.0.0.3",8771,t) && !rx.owned(other));
+  assert(!rx.expired(t+599999u) && rx.expired(t+600000u));
+  const std::string line(64,'A'), hash(64,'1');
+  assert(!rx.addLine(1,"AAAA") && !rx.addLine(0,"A=\nA"));
+  assert(!rx.addLine(0,"AA=A") && !rx.addLine(0,"A==="));
+  assert(rx.addLine(0,line.c_str()) && rx.addLine(0,line.c_str()));
+  assert(!rx.addLine(0,"AAAA") && !rx.addLine(0,std::string(64,'B').c_str()));
+  assert(rx.addLine(1,"AA==") && !rx.addLine(2,"BBBB"));
+  assert(rx.probe(c) && !rx.addLine(1,"AA=="));
+  assert(!rx.permits(admin,"",false,0,t));
+  rx.finishProbe(-107,"","",t+10000u);
+  assert(rx.phase==ReceiverChange::FAILED && !rx.permits(admin,"",false,0,t+10000u));
+  assert(rx.probe(c));
+  rx.finishProbe(200,hash.c_str(),"abcd1234",t+11000u);
+  assert(!rx.permits(other,"abcd1234",false,0,t+12000u));
+  assert(!rx.permits(admin,"abcd1235",false,0,t+12000u));
+  assert(!rx.permits(admin,"abcd1234",false,1,t+12000u));
+  assert(!rx.permits(admin,"abcd1234",true,0,t+12000u));
+  assert(rx.permits(admin,"abcd1234",true,1,t+12000u));
+  assert(rx.permits(admin,"abcd1234",false,0,t+12000u));
+  assert(!rx.permits(admin,"abcd1234",false,0,t+600000u));
+  next=c;
+  rx.copyEndpoint(next);
+  assert(!strcmp(next.host,"10.0.0.2") && next.port==8771 && valid(next,peers));
+  assert(!strcmp(next.token,c.token) && !strcmp(next.ssid,c.ssid) && !strcmp(next.wifi,c.wifi));
+  assert(!memcmp(c.devices,next.devices,sizeof c.devices) && !compatible(c,next));
+  rx.clear();
+  assert(!rx.permits(admin,"abcd1234",false,0,t+12500u));
+  assert(rx.begin(admin,c.host,c.port,t,true) && !rx.addLine(0,line.c_str()));
+  assert(rx.probe(c) && !strcmp(rx.ca,c.ca));
+  rx.finishProbe(200,hash.c_str(),"abcd1234",t+1);
+  assert(!rx.permits(admin,"abcd1234",false,0,t+2));
+  rx.clear();
+  assert(rx.begin(admin,c.host,c.port,t));
+  unsigned k=0;
+  while (rx.addLine(k,line.c_str())) ++k;
+  assert(k==26 && strlen(rx.ca)<sizeof rx.ca);
+  assert(rx.probe(c));
+  rx.finishProbe(200,hash.c_str(),"abcd1234",t+600001u);
+  assert(rx.phase==ReceiverChange::IDLE);
+  puts("D5-01 configuration, receiver change and receipt tests passed");
 }

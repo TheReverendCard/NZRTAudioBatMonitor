@@ -12,7 +12,56 @@ ENV = """
 [env:site_heltec_v3]
 extends = env:Heltec_v3_repeater
 """
-FILES = ("BridgeCore.h", "BenchTransport.h", "Gateway.h", "SiteGateway.cpp", "SiteCore.h")
+FILES = ("BridgeCore.h", "BenchTransport.h", "Gateway.h", "SiteGateway.cpp", "SiteCore.h",
+         "ReceiverChange.h")
+
+
+def admin_edits(changes, mesh):
+    # Remain inside the verified peer DM path, after stock text, echo and
+    # timestamp checks. Never add radio-only commands to the shared CLI.
+    dispatch = """      if (is_retry) {
+        *reply = 0;
+      } else {
+        handleCommand(sender_timestamp, command, reply);
+      }"""
+    code = changes[mesh].decode().replace("\r\n", "\n")
+    cursor = 0
+    for guard in (
+            "void MyMesh::onPeerDataRecv(",
+            "} else if (type == PAYLOAD_TYPE_TXT_MSG && len > 5 && client->isAdmin()) {",
+            "} else if (!mesh::isValidUtf8TextAndPadding(&data[5], len - 5)) {",
+            "} else if (_reply_echo.matches(data, 5 + strnlen((const char *)&data[5], len - 5))) {",
+            "} else if (sender_timestamp >= client->last_timestamp) {",
+            "bool is_retry = (sender_timestamp == client->last_timestamp);",
+            "data[len] = 0;",
+            dispatch,
+            "bool MyMesh::onPeerPathRecv("):
+        pos = code.find(guard, cursor)
+        if pos < 0:
+            raise SystemExit("Unexpected MeshCore admin DM guards in MyMesh.cpp")
+        cursor = pos + len(guard)
+    edit(changes, mesh, dispatch, """      if (is_retry) {
+        *reply = 0;
+      } else {
+        // Mirror handleCommand's optional companion prefix without altering stock input.
+        char *start = command;
+        while (*start == ' ') ++start;
+        const size_t prefix = strlen(start) > 4 && start[2] == '|' ? 3 : 0;
+        if (!region_load_active && strncmp(start + prefix, "rx ", 3) == 0) {
+          if (!client->isAdmin() || client->shared_login || !sender_timestamp ||
+              (flags != TXT_TYPE_CLI_COMMAND && flags != TXT_TYPE_PLAIN)) return;
+          for (const char *p = start; *p; ++p) {
+            if ((uint8_t)*p < 32 || (uint8_t)*p > 126) return;
+          }
+          if (prefix) memcpy(reply, start, prefix);
+          reply[prefix] = 0;
+          siteAdmin(client->id.pub_key, start + prefix, reply + prefix, 160 - prefix);
+          reply[159] = 0;
+          if (!reply[prefix]) reply[0] = 0;
+        } else {
+          handleCommand(sender_timestamp, command, reply);
+        }
+      }""")
 
 
 def repeater_edits(changes, mesh, setup):
@@ -22,7 +71,7 @@ def repeater_edits(changes, mesh, setup):
     loaded = "  _cli.loadPrefs(_fs);"
     edit(changes, mesh, loaded, loaded + """
   if (!_prefs.password[0] || strcmp(_prefs.password, ADMIN_PASSWORD) == 0) {
-    Serial.println("D5-01-r3: set a non-default administrator password locally");
+    Serial.println("D5-01-r4: set a non-default administrator password locally");
   }""")
     # Keep existing key-based ACL logins. Reject empty and factory passwords
     # at every password-based admin login, including after a settings change.
@@ -39,6 +88,7 @@ def repeater_edits(changes, mesh, setup):
     trapbridge::receivePlain(client->id.pub_key, data, len);
     return;
   }""")
+    admin_edits(changes, mesh)
     edit(changes, setup, '#include "MyMesh.h"',
          '#include "MyMesh.h"\n#include "Gateway.h"')
     edit(changes, setup, "  SPIFFS.begin(true);", """  if (!SPIFFS.begin(false)) {

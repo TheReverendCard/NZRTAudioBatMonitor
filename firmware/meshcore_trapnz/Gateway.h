@@ -14,3 +14,5 @@ bool siteOtaChunk();
 bool siteStartOta();
 bool siteBusy();
 void sitePoll();
+// Only called from the authenticated, non-shared MeshCore admin path.
+void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n);

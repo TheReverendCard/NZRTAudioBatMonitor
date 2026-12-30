@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Exercise the D5 stock-source overlay without a checkout, device or credentials."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import prepare_field as overlay
+
+
+MESH = Path("MyMesh.cpp")
+SETUP = Path("main.cpp")
+# Only anchor lines from repeater-v1.19.0. CI also runs --check against the pin.
+PEER = '''#include "MyMesh.h"
+  _cli.loadPrefs(_fs);
+    if (strcmp((char *)data, _prefs.password) == 0) { // check for valid admin password
+void MyMesh::onPeerDataRecv(
+  ClientInfo* client = acl.getClientByIdx(i);
+  } else if (type == PAYLOAD_TYPE_TXT_MSG && len > 5 && client->isAdmin()) {
+    } else if (!mesh::isValidUtf8TextAndPadding(&data[5], len - 5)) {
+    } else if (_reply_echo.matches(data, 5 + strnlen((const char *)&data[5], len - 5))) {
+    } else if (sender_timestamp >= client->last_timestamp) {
+      bool is_retry = (sender_timestamp == client->last_timestamp);
+      data[len] = 0;
+      if (is_retry) {
+        *reply = 0;
+      } else {
+        handleCommand(sender_timestamp, command, reply);
+      }
+      int text_len = strlen(reply);
+bool MyMesh::onPeerPathRecv(
+'''
+MAIN = r'''#include "MyMesh.h"
+  SPIFFS.begin(true);
+  if (!store.load("_main", the_mesh.self_id)) {
+    store.save("_main", the_mesh.self_id);
+  }
+  board.onBootComplete();
+  int len = strlen(command);
+  while (Serial.available() && len < sizeof(command)-1) {
+    char c = Serial.read();
+      Serial.print(c);
+  if (len == sizeof(command)-1) {  // buffer full: treat as a completed line
+    command[sizeof(command)-2] = '\r';  // place end-of-line marker inside the buffer
+    command[sizeof(command)-1] = 0;     // keep the buffer NUL-terminated
+  }
+    the_mesh.handleCommand(0, command, reply);  // NOTE: there is no sender_timestamp via serial!
+  rtc_clock.tick();
+  the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()
+'''
+
+
+def generate(nl="\n"):
+    changes = {k: v.replace("\n", nl).encode() for k, v in [(MESH, PEER), (SETUP, MAIN)]}
+    overlay.repeater_edits(changes, MESH, SETUP)
+    return changes[MESH].decode(), changes[SETUP].decode()
+
+
+class FieldOverlay(unittest.TestCase):
+    def test_anchor_drift_aborts(self):
+        for anchor in ("client->isAdmin()", "isValidUtf8TextAndPadding", "_reply_echo.matches",
+                       "sender_timestamp >=", "if (is_retry)", "handleCommand(", "onPeerPathRecv"):
+            with self.subTest(anchor=anchor), self.assertRaises(SystemExit):
+                overlay.admin_edits({MESH: PEER.replace(anchor, "").encode()}, MESH)
+        with self.assertRaises(SystemExit):
+            overlay.admin_edits({MESH: (PEER * 2).encode()}, MESH)
+
+    def test_separate_serial_sensor_and_admin_paths(self):
+        self.assertIn("ReceiverChange.h", overlay.FILES)
+        for nl in ("\n", "\r\n"):
+            mesh, setup = generate(nl)
+            self.assertNotIn("\n", (mesh + setup).replace(nl, ""))
+            self.assertIn("D5-01-r4", mesh)
+            self.assertIn("strcmp(_prefs.password, ADMIN_PASSWORD) != 0", mesh)
+            self.assertIn("client->permissions == PERM_ACL_READ_ONLY", mesh)
+            self.assertIn("(data[4] >> 2) == TXT_TYPE_PLAIN", mesh)
+            self.assertLess(mesh.index("receivePlain("), mesh.index("client->isAdmin()"))
+            self.assertEqual(mesh.count("siteAdmin("), 1)
+            self.assertNotIn("Serial.", mesh[mesh.index("onPeerDataRecv"):])
+            self.assertNotIn("siteCommand(", mesh)
+            self.assertNotIn("siteAdmin(", setup)
+            self.assertIn("siteCommand(command, reply, sizeof reply)", setup)
+            self.assertNotIn("Serial.print(c)", setup)
+            self.assertIn("while (!discard_line && Serial.available()", setup)
+            self.assertEqual(setup.count("discard_line = true;"), 2)
+            self.assertNotIn("SPIFFS.begin(true)", setup)
+            self.assertNotIn("store.save(", setup)
+
+    def test_dispatch(self):
+        # Execute the generated C++ fragment with a fake stock CLI and peer.
+        compiler = shutil.which("c++") or shutil.which("cl.exe")
+        if not compiler:
+            self.skipTest("host C++ compiler unavailable")
+        mesh, _ = generate()
+        fragment = mesh[mesh.index("      if (is_retry)"):mesh.index("      int text_len")]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "test.cpp"
+            source.write_text(HARNESS.replace("// DISPATCH", fragment), encoding="ascii")
+            if Path(compiler).name.lower() == "cl.exe":
+                build = [compiler, "/nologo", "/EHsc", "test.cpp"]
+            else:
+                build = [compiler, "-std=c++11", "-Wall", "-Werror", "test.cpp", "-o", "test.exe"]
+            subprocess.run(build, cwd=tmp, check=True)
+            subprocess.run([str(Path(tmp) / "test.exe")], cwd=tmp, check=True)
+
+
+HARNESS = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+enum { TXT_TYPE_PLAIN, TXT_TYPE_CLI_COMMAND, TXT_TYPE_CLI_DATA };
+struct Client {
+  bool admin, shared_login;
+  bool isAdmin() const { return admin; }
+  struct { uint8_t pub_key[32]; } id;
+} peer;
+char reply[164], command[180];
+int calls, stock;
+size_t capacity;
+void siteAdmin(const uint8_t *key, char *cmd, char *out, size_t n) {
+  ++calls;
+  assert(key == peer.id.pub_key && strncmp(cmd, "rx ", 3) == 0);
+  capacity = n;
+  if (strcmp(cmd, "rx empty") == 0) return;
+  if (strcmp(cmd, "rx long") == 0) memset(out, 'A', n);
+  else strcpy(out, "OK");
+}
+void handleCommand(uint32_t, char *cmd, char *) { assert(cmd == command); ++stock; }
+void run(const char *input, int flags = TXT_TYPE_CLI_COMMAND, uint32_t sender_timestamp = 1,
+         bool is_retry = false, bool region_load_active = false) {
+  Client *client = &peer;
+  strcpy(command, input);
+  memset(reply, '!', sizeof(reply));
+  calls = stock = 0;
+// DISPATCH
+}
+int main() {
+  peer.admin = true;
+  run("rx status");
+  assert(calls == 1 && !stock && capacity == 160 && strcmp(reply, "OK") == 0);
+  run("  7a|rx status", TXT_TYPE_PLAIN);
+  assert(calls == 1 && !stock && capacity == 157 && strcmp(reply, "7a|OK") == 0);
+  run("ab|rx long");
+  assert(calls == 1 && strlen(reply) == 159 && reply[160] == '!');
+  run("rx long");
+  assert(calls == 1 && strlen(reply) == 159 && reply[160] == '!');
+  run("ab|rx empty");
+  assert(calls == 1 && reply[0] == 0);
+  run("rx status", TXT_TYPE_CLI_DATA); assert(!calls && !stock);
+  run("rx status", TXT_TYPE_PLAIN, 0); assert(!calls && !stock);
+  run("rx status", TXT_TYPE_PLAIN, 1, true); assert(!calls && !stock && !reply[0]);
+  run("ab|rx status\rreboot"); assert(!calls && !stock);
+  run("rx status\n"); assert(!calls && !stock);
+  peer.shared_login = true;
+  run("ab|rx status"); assert(!calls && !stock);
+  peer.shared_login = false;
+  peer.admin = false;
+  run("rx status"); assert(!calls && !stock);
+  peer.admin = true;
+  run("  ab|start ota"); assert(!calls && stock == 1);
+  run("rxx status"); assert(!calls && stock == 1);
+  run("rx status", TXT_TYPE_CLI_COMMAND, 1, false, true); assert(!calls && stock == 1);
+}
+'''
