@@ -41,3 +41,38 @@ jobs:
           # Compile-only coverage of HTTPS: all credential fields stay empty.
           sed -i 's/#define TN_LIVE 0/#define TN_LIVE 1/' /tmp/meshcore-bench/examples/${{ matrix.app }}/GatewayConfig.local.h
           pio run -d /tmp/meshcore-bench -e ${{ matrix.target }}
+  d5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: firmware/meshcore_trapnz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise USB configuration, queue and local HTTPS receiver
+        run: |
+          python -m pip install platformio==6.1.18 cryptography
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_site.cpp -o /tmp/site-test
+          /tmp/site-test
+          python -B -m unittest -v test_receiver test_provision
+      - name: Build D5-01 from the configured repeater upgrade profile
+        run: |
+          git clone --branch repeater-v1.19.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-site
+          python prepare_field.py /tmp/meshcore-site --check
+          python prepare_field.py /tmp/meshcore-site
+          pio run -d /tmp/meshcore-site -e site_heltec_v3
+          mkdir -p /tmp/d5
+          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-Heltec-V3-OTA.bin
+          cp receiver.py provision.py FIELD.md /tmp/d5/
+          cd /tmp/d5
+          echo "$GITHUB_SHA" > SOURCE.txt
+          sha256sum *.bin *.py *.md SOURCE.txt > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D5-01-Heltec-V3-OTA
+          path: /tmp/d5/
+          if-no-files-found: error
