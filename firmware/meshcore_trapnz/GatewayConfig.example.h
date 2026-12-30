@@ -2,8 +2,9 @@
 #pragma once
 #define TN_LIVE 0
 #define TN_ALLOW_BAIT_PERCENT 0
-#define TN_PEER_HEX "" // 64 hex characters: full public key of one paired MeshCore sensor
-#define TN_SENSOR_ID "" // provisioned Trap.NZ sensor ID
+// One row per device, up to four. Add rows at the end only.
+// #define TN_BINDINGS { {"<64 hex digits>", "bench.a"}, {"<64 hex digits>", "bench.b"} }
+#define TN_BINDINGS { {"", ""} } // Inactive until configured
 #define TN_WIFI_SSID ""
 #define TN_WIFI_PASS ""
 #define TN_ACCESS_TOKEN "" // short-lived provider-issued access token, never commit

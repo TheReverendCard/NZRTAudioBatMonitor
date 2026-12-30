@@ -3,3 +3,4 @@
 #include <stdint.h>
 void trapGatewayBegin();
 void trapGatewayReceive(const uint8_t *peer, const char *text);
+void trapGatewayStatus();

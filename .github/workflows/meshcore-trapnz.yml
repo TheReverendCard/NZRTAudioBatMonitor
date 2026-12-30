@@ -1,7 +1,7 @@
 name: MeshCore Trap.NZ bench checks
 on:
   push:
-    branches: [exp/meshcore-trapnz-translator]
+    branches: [exp/meshcore-trapnz-translator, exp/meshcore-trapnz-bench-v2]
     paths: ['firmware/meshcore_trapnz/**', '.github/workflows/meshcore-trapnz.yml']
   workflow_dispatch:
 permissions:
@@ -10,6 +10,16 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: trapnz_xiao_gateway
+            flags: ''
+            app: companion_radio
+          - target: trapnz_heltec_gateway
+            flags: '--repeater'
+            app: simple_repeater
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,14 +30,14 @@ jobs:
         run: |
           c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_core.cpp -o /tmp/trapnz-test
           /tmp/trapnz-test
-      - name: Compile pinned XIAO firmware without credentials
+      - name: Compile pinned ${{ matrix.target }} firmware without credentials
         working-directory: firmware/meshcore_trapnz
         run: |
           python -m pip install platformio==6.1.18
           git clone --branch repeater-v1.18.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-bench
-          python prepare.py /tmp/meshcore-bench --check
-          python prepare.py /tmp/meshcore-bench
-          pio run -d /tmp/meshcore-bench -e trapnz_xiao_gateway
+          python prepare.py /tmp/meshcore-bench ${{ matrix.flags }} --check
+          python prepare.py /tmp/meshcore-bench ${{ matrix.flags }}
+          pio run -d /tmp/meshcore-bench -e ${{ matrix.target }}
           # Compile-only coverage of HTTPS: all credential fields stay empty.
-          sed -i 's/#define TN_LIVE 0/#define TN_LIVE 1/' /tmp/meshcore-bench/examples/companion_radio/GatewayConfig.local.h
-          pio run -d /tmp/meshcore-bench -e trapnz_xiao_gateway
+          sed -i 's/#define TN_LIVE 0/#define TN_LIVE 1/' /tmp/meshcore-bench/examples/${{ matrix.app }}/GatewayConfig.local.h
+          pio run -d /tmp/meshcore-bench -e ${{ matrix.target }}

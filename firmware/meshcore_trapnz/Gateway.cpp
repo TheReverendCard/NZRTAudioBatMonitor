@@ -3,7 +3,8 @@
 #include "BridgeCore.h"
 #include "GatewayConfig.local.h"
 #include <Arduino.h>
-#include <Preferences.h>
+#include <nvs.h>
+#include <atomic>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -12,24 +13,55 @@
 #include <freertos/task.h>
 using namespace trapbridge;
 
+
+#ifndef TN_BINDINGS
+// Existing one-peer local configuration remains valid on an empty bench unit.
+#define TN_BINDINGS { { TN_PEER_HEX, TN_SENSOR_ID } }
+#endif
+
 namespace {
-Preferences store;
-Journal journal={};
-uint8_t peerKey[32]={};
+const Binding bindings[]=TN_BINDINGS;
+constexpr size_t Count=sizeof(bindings)/sizeof(bindings[0]);
+static_assert(Count>0 && Count<=MaxSensors, "Configure one to four peers");
+Peer peers[Count]={};
+struct Incoming { Event event; uint8_t slot; };
+Journal journals[Count]={};
+const char *const slots[MaxSensors]={"tn2-a","tn2-b","tn2-c","tn2-d"};
+nvs_handle_t storage;
 QueueHandle_t inbox=nullptr;
-const char *const kSlot="journal-v1";
-// Retain counts in RAM for a bench debugger; do not log text, keys or credentials.
-volatile uint32_t mailboxFull=0, rejected=0;
-volatile int lastHttp=0;
-int hexDigit(char c) {
-  if (c>='0' && c<='9') return c-'0';
-  if (c>='a' && c<='f') return c-'a'+10;
-  if (c>='A' && c<='F') return c-'A'+10;
-  return -1;
+std::atomic<unsigned> mailboxFull{0}, rejected{0}, duplicates{0}, full{0}, errors{0};
+const char *startup="inactive";
+
+bool save(size_t slot,const Journal &next) {
+  if (nvs_set_blob(storage,slots[slot],&next,sizeof next)!=ESP_OK ||
+      nvs_commit(storage)!=ESP_OK) {
+    ++errors;
+    return false;
+  }
+  journals[slot]=next;
+  return true;
 }
-bool save(const Journal &next) {
-  if (store.putBytes(kSlot,&next,sizeof next)!=sizeof next) return false;
-  journal=next; return true;
+bool restore() {
+  if (nvs_open("trapmesh",NVS_READWRITE,&storage)!=ESP_OK) return false;
+  size_t size=0;
+  // Never discard v1 state or unwittingly replay dry-run data under live credentials.
+  if (nvs_get_blob(storage,"journal-v1",nullptr,&size)!=ESP_ERR_NVS_NOT_FOUND) return false;
+  bool missing[MaxSensors]={};
+  for (size_t i=0;i<MaxSensors;++i) {
+    size=0;
+    esp_err_t rc=nvs_get_blob(storage,slots[i],nullptr,&size);
+    if (rc==ESP_ERR_NVS_NOT_FOUND) { missing[i]=true; continue; }
+    if (rc!=ESP_OK || i>=Count || size!=sizeof(Journal) ||
+        nvs_get_blob(storage,slots[i],&journals[i],&size)!=ESP_OK ||
+        !matches(journals[i],peers[i],TN_LIVE)) return false;
+  }
+  for (size_t i=0;i<Count;++i) {
+    if (!missing[i]) continue;
+    Journal next;
+    initialise(next,peers[i],TN_LIVE);
+    if (!save(i,next)) return false;
+  }
+  return true;
 }
 #if TN_LIVE
 int submit(const char *body) {
@@ -54,73 +86,91 @@ void worker(void *) {
   WiFi.setAutoReconnect(true);
   WiFi.begin(TN_WIFI_SSID,TN_WIFI_PASS);
   configTime(0,0,"pool.ntp.org");
+  size_t cursor=0;
 #endif
   while (true) {
-    Event event;
-    if (xQueueReceive(inbox,&event,pdMS_TO_TICKS(250))==pdTRUE) {
-      Journal next=journal;
-      if (append(next,event)==ACCEPTED) {
-        if (!save(next)) ++rejected;
-      } else { ++rejected; }
+    Incoming item;
+    if (xQueueReceive(inbox,&item,pdMS_TO_TICKS(250))==pdTRUE) {
+      Journal next=journals[item.slot];
+      switch (append(next,item.event)) {
+        case ACCEPTED: save(item.slot,next); break;
+        case DUPLICATE: ++duplicates; break;
+        case FULL: ++full; break;
+        default: ++rejected;
+      }
     }
 #if TN_LIVE
     const time_t now=time(nullptr);
-    if (journal.phase!=READY || !journal.count || WiFi.status()!=WL_CONNECTED ||
-        now<1704067200 || journal.events[0].utc>now+300) continue;
-    char body[300];
-    Journal next=journal;
-    if (!payload(journal.events[0],journal.sensor,body,sizeof body)) {
-      next.phase=NEEDS_REVIEW;
-      save(next);
-      continue;
+    if (WiFi.status()!=WL_CONNECTED || now<1704067200) continue;
+    // One submission per pass. A review or bad clock on one peer cannot
+    // monopolise the network or prevent another peer's progress.
+    for (size_t checked=0;checked<Count;++checked) {
+      size_t i=cursor;
+      cursor=(cursor+1)%Count;
+      Journal next=journals[i];
+      if (next.phase!=READY || !next.count || next.events[0].utc>now+300) continue;
+      char body[300];
+      if (!startSubmission(next) || !payload(next.events[0],next.sensor,body,sizeof body)) {
+        next.phase=NEEDS_REVIEW;
+        save(i,next);
+        continue;
+      }
+      if (!save(i,next)) continue;
+      finish(next,submit(body));
+      // If this save fails, IN_FLIGHT remains blocked in RAM and on restart.
+      save(i,next);
+      break;
     }
-    next.phase=IN_FLIGHT;
-    if (!save(next)) continue;
-    lastHttp=submit(body);
-    next=journal;
-    finish(next,lastHttp);
-    // If the result cannot be journaled, leave the durable IN_FLIGHT marker.
-    // Never resubmit without operator reconciliation.
-    save(next);
 #endif
   }
 }
-}
+} // namespace
 
 void trapGatewayBegin() {
-  const char *peer=TN_PEER_HEX;
-  if (strlen(peer)!=64 || !sensorId(TN_SENSOR_ID)) return;
-  uint8_t any=0;
-  for (unsigned i=0;i<32;++i) {
-    int hi=hexDigit(peer[2*i]), lo=hexDigit(peer[2*i+1]);
-    if (hi<0 || lo<0) return;
-    peerKey[i]=uint8_t(hi*16+lo); any|=peerKey[i];
-  }
-  if (!any) return;
+  startup="binding error";
+  if (!configure(peers,bindings,Count)) return;
 #if TN_LIVE
+  startup="live config error";
   if (!strlen(TN_WIFI_SSID) || !strlen(TN_ACCESS_TOKEN) || !strlen(TN_ROOT_CA) ||
       strpbrk(TN_ACCESS_TOKEN,"\r\n")) return;
 #endif
-  if (!store.begin("trapmesh",false)) return;
-  if (store.isKey(kSlot)) {
-    if (store.getBytes(kSlot,&journal,sizeof journal)!=sizeof journal ||
-        journal.magic!=Magic || journal.count>8 || journal.phase>NEEDS_REVIEW ||
-        memcmp(journal.owner,peerKey,32) ||
-        memcmp(journal.sensor,TN_SENSOR_ID,strlen(TN_SENSOR_ID)+1)) return;
-  } else {
-    Journal next={}; next.magic=Magic;
-    memcpy(next.owner,peerKey,32);
-    strcpy(next.sensor,TN_SENSOR_ID);
-    if (!save(next)) return;
-  }
-  inbox=xQueueCreate(8,sizeof(Event));
-  if (inbox && xTaskCreate(worker,"trapnz",10120,nullptr,1,nullptr)!=pdPASS) {
+  startup="storage or binding mismatch";
+  if (!restore()) return;
+  startup="worker unavailable";
+  inbox=xQueueCreate(16,sizeof(Incoming));
+  if (!inbox) return;
+  if (xTaskCreate(worker,"trapnz",12288,nullptr,1,nullptr)!=pdPASS) {
     vQueueDelete(inbox); inbox=nullptr;
+    return;
   }
+  startup="ready";
 }
 void trapGatewayReceive(const uint8_t *peer, const char *text) {
-  if (!inbox || memcmp(peerKey,peer,32)) return;
-  Event e;
-  if (!parse(text,e) || (e.kind==BAIT && !TN_ALLOW_BAIT_PERCENT)) return;
-  if (xQueueSend(inbox,&e,0)!=pdTRUE) ++mailboxFull;
+  if (!inbox) return;
+  const int slot=lookup(peers,Count,peer);
+  Incoming item={};
+  if (slot<0 || !parse(text,item.event) ||
+      (item.event.kind==BAIT && !TN_ALLOW_BAIT_PERCENT)) { ++rejected; return; }
+  item.slot=uint8_t(slot);
+  if (xQueueSend(inbox,&item,0)!=pdTRUE) ++mailboxFull;
+}
+
+// Local Heltec serial only. No keys, credentials, text or event details.
+// Read flash snapshots so an enqueued RAM message never looks persisted.
+void trapGatewayStatus() {
+  Serial.printf("TN %s live=%d mailbox_full=%u rejected=%u duplicate=%u full=%u errors=%u\n",
+    startup,int(TN_LIVE),mailboxFull.load(),rejected.load(),duplicates.load(),full.load(),errors.load());
+  if (!inbox) return;
+  for (size_t i=0;i<Count;++i) {
+    Journal j;
+    size_t size=sizeof j;
+    if (nvs_get_blob(storage,slots[i],&j,&size)!=ESP_OK || size!=sizeof j ||
+        !matches(j,peers[i],TN_LIVE)) {
+      Serial.printf("TN slot=%u read error\n",unsigned(i));
+      continue;
+    }
+    Serial.printf("TN slot=%u pending=%u high=%lu state=%u phase=%u late_mask=%08lx\n",
+      unsigned(i),unsigned(j.count),(unsigned long)j.high,unsigned(j.lastState),
+      unsigned(j.phase),(unsigned long)j.late);
+  }
 }
