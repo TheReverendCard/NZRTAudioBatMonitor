@@ -2,7 +2,7 @@
 
 **Experimental D5-01-r6, 30 December 2026.**  This path carries one unverified notification per trigger.  It cannot carry WAVs, identify a species, count animals or establish a verified bat pass.  It uses a separate local HTTPS service and a separate morning export.  It does not edit BatDaily, upload audio, schedule a job or write to Trap.NZ.  Keep the current audio service and its laptop available for audio uploads.  Do not point a recorder at this service.
 
-See the [V1 recording recovery and notification trial](../../docs/2026-12-31-v1-recovery-and-meshcore.md) for the next recorder update.  The sender still requires compatible hardware, a dedicated identity and bench validation.
+See the [V1 recovery and separate V2 trial plan](../../docs/2026-12-31-v1-recovery-and-meshcore.md).  V1 has no LoRa radio.  V2 is a candidate pending hardware checks, a dedicated sensor identity and independent bench validation.
 
 ## Why a monitoring station
 
