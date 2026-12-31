@@ -1,6 +1,30 @@
 # Sizing a MeshCore gateway for trap and bait lines
 
-**Design and test plan, 31 December 2026.**  This is the large-line work for [#53](https://github.com/TheReverendCard/NZRTAudioBatMonitor/issues/53).  The [offline calculator](browser/Line-Capacity.html) is available now.  Download the HTML and open it locally.  It uses no network, keys, radios or external libraries.  The proposed firmware changes below are unimplemented.  Keep r6 on the bench.
+**31 December 2026.**  This is the large-line work for [#53](https://github.com/TheReverendCard/NZRTAudioBatMonitor/issues/53).  The [offline calculator](browser/Line-Capacity.html) uses no network, keys, radios or external libraries.  A new host test exercises shared storage.  The deployed r7 firmware still has four 32-record lanes.  A trial binding borrows one free lane.  Neither the deployed configuration nor the OTA image uses this prototype.
+
+## Shared storage under test
+
+[LineStore.h](LineStore.h) reuses the TN1 and BA1 parsers, 64-sequence history, timestamp checks and exact receiver receipt matching.  It stores immutable full sender keys and station IDs, with a shared pool of event records.  The RAM index uses a short hash only to find candidates.  A full key comparison is mandatory.  The future radio adapter must authenticate the sender before calling this code.  Bait readings remain disabled pending confirmation of units.
+
+Run the existing `test_site.cpp` host checks to reproduce [these cases](test_line_store.h).  Each workload starts empty.  Every station sends four uncompressed heartbeats per day plus one sprung alarm at the end of the outage.  The simulated device remounts with a full queue, drains all expected station and sequence pairs in order, remounts empty and rejects replay of the first observation.  Host sizes below are from a Windows x64 build.  The test uses a byte array as a disk.
+
+| Stations | Days | Events | Stored bytes | Host object bytes |
+|---:|---:|---:|---:|---:|
+| 4 | 1 | 20 | 1,038 | 104 |
+| 32 | 7 | 928 | 24,890 | 2,144 |
+| 100 | 7 | 2,900 | 77,454 | 6,632 |
+| 250 | 7 | 7,250 | 193,404 | 16,528 |
+| 500 | 7 | 14,500 | 386,654 | 33,032 |
+| 1,000 | 7 | 29,000 | 773,154 | 66,032 |
+| 500 | 30 | 60,500 | 1,444,654 | 125,032 |
+
+The format needs 154 bytes plus 106 per registered slot and 23 per event slot.  The basic index needs 8 bytes per station and 2 per event slot.  Allow separately for filesystem overhead, spare space, wear management, the adapter, working stack, MeshCore, Wi-Fi and TLS.  The 30-day case already exceeds the free space seen on the r7 test device.  No compression savings are assumed.  The format uses 16-bit indices with a maximum of 65,534 slots.  The right size depends on outage length, network traffic and measured memory headroom.
+
+The test reserves a shared final pool of urgent slots for Sprung and acoustic events, with an option for Sprung alone.  Each sender has a ceiling.  A sender can exhaust its own ceiling even when global reserve remains.  The reserve governs admission, not delivery order or an individual alarm guarantee.  Drain attempts rotate across stations and hold each head until a matching receipt.  The uploader will need separate retry schedules.  A rejected message stays the sender's responsibility.
+
+The tests interrupt registration, event storage and receipt processing at each write, with 28 simulated failures in total.  The model requires exclusive access, ordered durable writes and an atomic one-byte publish marker.  It uses checksums and a redo record.  Remount after any uncertain write before reconciling the same operation.  Never automatically format a failed volume.  The existing flash filesystem has not been shown to provide these guarantees.  In particular, a fixed hot marker cannot be written directly to raw flash on every event without addressing wear.
+
+**Next hardware work.**  Validate a storage adapter on disposable media, preserve existing NVS and the MeshCore identity, persist before acknowledging, and test actual power cuts.  Separate sensor authorisation from the small administrator ACL.  Add migration, retirement and replacement handling, sender receipts and bounded retries.  Repeat measurements during concurrent radio and HTTPS traffic.  These host results do not raise r7's hardware limit or verify solar endurance, airtime or field delivery.
 
 ## Size for the line and its outages
 

@@ -2,6 +2,7 @@
 #include "ReceiverChange.h"
 #include "BatActivity.h"
 #include "test_line.h"
+#include "test_line_store.h"
 #include <cassert>
 #include <string>
 using namespace site;
@@ -55,6 +56,7 @@ static void testBatActivity() {
 }
 
 int main() {
+  testLineStore();
   linepolicy::testHeartbeatSpans();
   linepolicy::testRelayWindows();
   testBatActivity();
