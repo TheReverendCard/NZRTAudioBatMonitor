@@ -190,7 +190,9 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("upstream", type=Path)
     args.add_argument("--check", action="store_true")
-    args.add_argument("--r10", action="store_true", help="isolated development build, requires bench validation")
+    builds = args.add_mutually_exclusive_group()
+    builds.add_argument("--r10", action="store_true", help="previous shared-storage build")
+    builds.add_argument("--r11", action="store_true", help="shared storage and gateway radio telemetry")
     opts = args.parse_args()
     root = opts.upstream.resolve()
     here = Path(__file__).resolve().parent
@@ -208,15 +210,17 @@ def main():
     esp = root / "src/helpers/ESP32Board.cpp"
     updater = root / "arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp"
     files = FILES
-    if opts.r10:
+    if opts.r10 or opts.r11:
         import overlay_r8
         files += overlay_r8.FILES
+    if opts.r11:
+        files += ("R11Telemetry.h",)
     changes = {app / f: (here / f).read_bytes() for f in files}
     for path in [*changes, app / "GatewayConfig.local.h", app / "Gateway.cpp"]:
         if path.exists() or path.is_symlink():
             raise SystemExit("Refusing to overwrite existing overlay or local configuration")
     upstream = (mesh, setup, esp, board, updater)
-    if opts.r10:
+    if opts.r10 or opts.r11:
         upstream += (app / "MyMesh.h",)
     for path in [*changes, *upstream]:
         if path.resolve() != path:
@@ -224,8 +228,10 @@ def main():
     changes.update({p: p.read_bytes() for p in upstream})
     repeater_edits(changes, mesh, setup)
     ota_edits(changes, esp, updater)
-    if opts.r10:
+    if opts.r10 or opts.r11:
         overlay_r8.stage(changes, app)
+    if opts.r11:
+        overlay_r8.telemetry(changes, app)
     changes[board] += b"\n" + ENV.encode()
     if not opts.check:
         for path, content in changes.items():

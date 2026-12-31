@@ -109,6 +109,11 @@ void MyMesh::getPeerSharedSecret
         overlay_r8.stage(changes, Path("."))
         self.assertIn(b"D5-01-r10", changes[Path("SiteGateway.cpp")])
         self.assertIn(b"D5-01-r10", changes[MESH])
+        changes[MESH] += b"\nvoid MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {\n}\n"
+        overlay_r8.telemetry(changes, Path("."))
+        self.assertIn(b"D5-01-r11", changes[Path("SiteGateway.cpp")])
+        self.assertIn(b"latestRx.heard(siteUptimeSeconds(), rssi, snr);", changes[MESH])
+        self.assertIn(b"esp_timer_get_time()", changes[MESH])
         self.assertIn(b"R8 STORED ", (Path(__file__).parent / "SiteGateway.cpp").read_bytes())
         sensor = changes[MESH].decode().split("void MyMesh::sensorMessage(", 1)[1]
         self.assertIn("siteRecord(key,data,len,direct,", sensor)

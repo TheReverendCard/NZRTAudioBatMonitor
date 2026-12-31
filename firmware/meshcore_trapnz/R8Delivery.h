@@ -59,6 +59,11 @@ bool prepareJob(char *body,size_t n) {
       "\"queued\":%u,\"capacity\":%u,\"io\":%u,\"blocked\":%u,\"power\":\"%s\"}",
       policy.name,(unsigned long)utc,(unsigned long)policy.interval,mv,pool.queued(),
       Events,failures,blocked(),label(battery.state));
+#ifdef SITE_R11
+    const uint32_t up=siteUptimeSeconds();
+    extendedReport=up>=basicUntil;
+    if (extendedReport) return k>0 && radioSnapshot.append(body,n,size_t(k),up);
+#endif
     return k>0 && size_t(k)<n;
   }
   if (work.kind==JOB_GAUGE) {
@@ -74,6 +79,12 @@ void finishJob(int code,const char *reply,size_t n) {
   bool ack=false;
   if (work.kind==JOB_HEALTH) {
     ack=receipt(policy.name,nullptr,work.stamp,code,reply,n);
+#ifdef SITE_R11
+    // A strict r10 receiver rejects extra fields with HTTP 400. Keep the
+    // normal five-minute failed-health retry and probe extended format later.
+    // Never downgrade authentication or reinterpret a failure as a receipt.
+    if (extendedReport && code==400) basicUntil=siteUptimeSeconds()+21600u;
+#endif
     nextHealth=now+(ack ? policy.interval*1000u : 300000u);
   } else if (work.kind==JOB_GAUGE) {
     Tank &t=*tanks[i];
@@ -123,6 +134,10 @@ void poll() {
   uint32_t now=millis();
   if (!online() || now-lastPoll<250u) return;
   lastPoll=now;
+#ifdef SITE_R11
+  // Called under Guard from sitePoll. The HTTPS worker uses only this copy.
+  radioSnapshot=siteRadioSample();
+#endif
   sense(now);
   if (nextJob(now,false)) {
     uploading=true;

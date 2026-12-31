@@ -69,3 +69,24 @@ void MyMesh::sensorMessage(mesh::Packet* packet,const uint8_t *key,const uint8_t
 }
 '''
     changes[main] += b'\nunsigned siteBatteryMv() { return board.getBattMilliVolts(); }\n'
+
+
+def telemetry(changes, app):
+    """Add r11 without changing the r10 build, saved records or radio protocol."""
+    mesh, site = app / "MyMesh.cpp", app / "SiteGateway.cpp"
+    changes[site] = b'#define SITE_R11 1\n' + changes[site].replace(b'D5-01-r10', b'D5-01-r11')
+    changes[mesh] = changes[mesh].replace(b'D5-01-r10', b'D5-01-r11')
+    anchor = 'void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {'
+    edit(changes, mesh, anchor, '''#include <esp_timer.h>
+#include "R11Telemetry.h"
+uint32_t siteUptimeSeconds() {
+  return uint32_t(esp_timer_get_time() / 1000000LL);
+}
+// Only the repeater loop touches this cache or the radio driver.
+static r11::Sample latestRx;
+r11::Sample siteRadioSample() {
+  latestRx.noise = radio_driver.getNoiseFloor();
+  return latestRx;
+}
+''' + anchor + '''
+  latestRx.heard(siteUptimeSeconds(), rssi, snr);''')

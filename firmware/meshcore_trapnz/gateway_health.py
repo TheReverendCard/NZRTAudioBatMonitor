@@ -9,11 +9,47 @@ import sys
 import time
 
 
+def _validate_curve(curve):
+    """Receiver-only calibration points in strictly increasing mV and percent."""
+    if not isinstance(curve, list) or not 3 <= len(curve) <= 101:
+        raise ValueError("Invalid battery curve length")
+    last_mv, last_pct = 0, -1
+    for point in curve:
+        if (not isinstance(point, list) or len(point) != 2
+                or type(point[0]) is not int or type(point[1]) is not int
+                or not last_mv < point[0] <= 6000 or not last_pct < point[1] <= 100):
+            raise ValueError("Expected increasing [mV, percent] battery points")
+        last_mv, last_pct = point
+    if curve[0][1] != 0 or curve[-1][1] != 100:
+        raise ValueError("Battery curve must include 0 and 100 percent")
+
+
+def _battery_pct(mv, curve):
+    """Interpolate only within a supplied curve. Never infer charging or power state."""
+    if mv and curve:
+        for (lo, a), (hi, b) in zip(curve, curve[1:]):
+            if lo <= mv <= hi:
+                return round(a + (b - a) * (mv - lo) / (hi - lo), 1)
+    return None
+
+
+def _telemetry(obj, options, age):
+    """Uptime is the gateway's sample. Only packet age advances between reports."""
+    packet_age = obj['rx_age_s'] + age if 'rx_age_s' in obj else None
+    fresh = packet_age is not None and packet_age <= obj['interval']
+    return dict(uptime_s=obj.get('uptime_s'), noise_dbm=obj.get('noise_dbm'),
+                rx_age_s=packet_age, rssi_dbm=obj['rssi_dbm'] if fresh else None,
+                snr_db=obj['snr_q4'] / 4 if fresh else None,
+                battery_pct=_battery_pct(obj.get('mv'), options.get('battery_curve')))
+
+
 def settings(raw):
-    if (not isinstance(raw, dict) or not {'id'} <= raw.keys() <= {'id', 'mqtt'}
+    if (not isinstance(raw, dict) or not {'id'} <= raw.keys() <= {'id', 'mqtt', 'battery_curve'}
             or not isinstance(raw['id'], str) or not re.fullmatch('[a-zA-Z0-9_-]{1,24}', raw['id'])
             or not isinstance(raw.get('mqtt', {}), dict)):
         raise ValueError("Invalid gateway settings")
+    if 'battery_curve' in raw:
+        _validate_curve(raw['battery_curve'])
     return raw
 
 
@@ -35,13 +71,24 @@ def prepare(database, options):
 
 def save(database, options, obj, now=None):
     name = options['id']
+    if not isinstance(obj, dict):
+        raise ValueError("Invalid gateway status")
     fields = {'sequence': (1704067200, 2145916799), 'interval': (300, 86400),
               'mv': (0, 65535), 'queued': (0, 65534), 'capacity': (1, 65534),
               'io': (0, 4294967295), 'blocked': (0, 65534)}
+    # r10 has no uptime. An extended report may omit noise or the entire last
+    # packet, but never mix partial radio values with an earlier observation.
+    if 'uptime_s' in obj:
+        fields['uptime_s'] = (0, 4294967295)
+        if 'noise_dbm' in obj:
+            fields['noise_dbm'] = (-160, -1)
+        if 'rx_age_s' in obj:
+            fields.update(rx_age_s=(0, 4294967295), rssi_dbm=(-160, 0), snr_q4=(-128, 127))
     if (obj.keys() != set(fields) | {'sensor_id', 'event', 'network', 'power'} or
             obj['sensor_id'] != name or obj['event'] != 'GatewayHealth' or
             obj['network'] != 'MeshCore' or obj['power'] not in ('unknown','normal','low','critical')
             or any(type(obj[k]) is not int or not lo <= obj[k] <= hi for k,(lo,hi) in fields.items())
+            or ('rx_age_s' in obj and obj['rx_age_s'] > obj['uptime_s'])
             or obj['queued'] > obj['capacity']):
         raise ValueError("Invalid gateway status")
     stamp = obj['sequence']  # gateway UTC seconds, one fresh report per check-in
@@ -77,12 +124,15 @@ def snapshot(database, options, now=None):
         state = 'missing'
     else:
         state = 'online' if stamp else 'awaiting_first_contact'
-    pct = (100 * obj['queued'] // obj['capacity']) if stamp else None
+    if state != 'online':
+        obj = {}
+    pct = (100 * obj['queued'] // obj['capacity']) if obj else None
     return dict(contact=state, age_seconds=elapsed,
                 last_seen=datetime.fromtimestamp(received, timezone.utc).isoformat() if stamp else None,
                 battery_mv=obj.get('mv') or None, power=obj.get('power','unknown'),
                 queue_pct=pct, queued=obj.get('queued'), io=obj.get('io'), blocked=obj.get('blocked'),
-                pressure='unknown' if pct is None else 'critical' if pct>=90 else 'warning' if pct>=75 else 'ok')
+                pressure='unknown' if pct is None else 'critical' if pct>=90 else 'warning' if pct>=75 else 'ok',
+                **_telemetry(obj, options, max(elapsed, now - stamp)))
 
 
 def publish(options, base, data):

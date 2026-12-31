@@ -61,6 +61,7 @@ PRELUDE = r"""
 #include <iterator>
 #include <utility>
 #define SITE_R8 1
+#define SITE_R11 1
 #define SITE_R8_FILE "temporary-line8.bin"
 // The line8 marker transitions from absent to Building, Sealed and Published.
 enum Cut { NO_CUT, BEFORE_PENDING, AFTER_PENDING, BEFORE_SEALED, AFTER_SEALED,
@@ -78,6 +79,13 @@ long simUtc=1800000000;
 
 SCENARIO = r"""
 unsigned siteBatteryMv() { return 3890; }
+uint32_t siteUptimeSeconds() { return 5000000u+tick/1000; }
+r11::Sample siteRadioSample() {
+  r11::Sample sample;
+  sample.noise=-115;
+  sample.heard(siteUptimeSeconds()-17,-83.5f,-3.25f);
+  return sample;
+}
 bool siteSensorAllowed(const uint8_t *key) { return key[0]!=0xee && !(denyTrial && key[0]==0xaa); }
 
 const string bat="bench-bat01";
@@ -555,6 +563,19 @@ int main(int argc,char **argv) {
   else if (step=="new") initialise();
   else if (step=="recover") recover();
   else if (step=="after-hold") afterHold();
+  else if (step=="metrics") {
+    assert(admin("rx line metrics").find("metrics=extended")!=string::npos);
+    upload({{400,""}});
+    assert(lastResult==400 && admin("rx line metrics").find("metrics=basic")!=string::npos);
+    tick+=300000;
+    simUtc+=302;
+    upload({{201,"STORED r1 1800000302"}});
+    assert(lastResult==201 && line::pending()==0);
+    tick+=21600000;
+    simUtc+=21602;
+    upload({{201,"STORED r1 1800021904"}});
+    assert(lastResult==201 && admin("rx line metrics").find("metrics=extended")!=string::npos);
+  }
   else if (step=="drained") {
     assert(ready && line::online() && !line::pending());
     assert(admin("rx line health").find("health=r1 interval=3600")!=string::npos);
@@ -612,6 +633,23 @@ class R8DeviceTest(unittest.TestCase):
                          ("TankReading", 2, "low", -1))
         self.assertEqual((health["event"], health["mv"], health["queued"]),
                          ("GatewayHealth", 3890, 0))
+        self.assertGreater(health["uptime_s"], 5000000)
+        self.assertEqual([health[k] for k in ("rssi_dbm","snr_q4","rx_age_s","noise_dbm")],
+                         [-84,-13,17,-115])
+        import gateway_health
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "health.sqlite3"
+            db.touch()
+            opts = gateway_health.settings({"id": "r1"})
+            gateway_health.prepare(db, opts)
+            now = health["sequence"]
+            self.assertEqual(gateway_health.save(db, opts, health, now)[0], 201)
+            self.assertEqual(gateway_health.snapshot(db, opts, now)["snr_db"], -3.25)
+        probe, basic, resumed = boot("metrics")
+        self.assertEqual(probe["snr_q4"], -13)
+        self.assertEqual(resumed["snr_q4"], -13)
+        self.assertEqual(set(probe)-set(basic),
+                         {"rssi_dbm","snr_q4","noise_dbm","rx_age_s","uptime_s"})
         self.assertEqual(boot("drained"), [])
         media = folder / "temporary-line8.bin"
         self.check_migration(folder, boot)

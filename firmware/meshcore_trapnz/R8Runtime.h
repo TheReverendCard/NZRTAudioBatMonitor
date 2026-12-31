@@ -195,6 +195,12 @@ struct Job {
   uint32_t stamp=0,arrival=0;
 };
 Job work;
+#ifdef SITE_R11
+// Runtime only. No change to the flash format or to the stored health policy.
+r11::Sample radioSnapshot;
+uint32_t basicUntil=0;
+bool extendedReport=false;
+#endif
 bool online() { return active && !fault && pool.mounted(); }
 // One best-effort non-secret record, retained across restarts.  It has no
 // authority over recovery.  Never write a diagnostic while mounting a store.
@@ -498,6 +504,14 @@ void command(char *s,char *out,size_t n,bool usb) {
     return;
   }
   if (!online()) return;
+#ifdef SITE_R11
+  if (!strcmp(s,"line metrics")) {
+    const uint32_t up=siteUptimeSeconds();
+    snprintf(out,n,"%s metrics=%s uptime_s=%lu",pre,
+             up<basicUntil?"basic":"extended",(unsigned long)up);
+    return;
+  }
+#endif
   uint32_t index=0;
   if (!strncmp(s,"line show ",10) && number(s+10,index) && index<pool.registered()) {
     describe(index,out,n,pre);

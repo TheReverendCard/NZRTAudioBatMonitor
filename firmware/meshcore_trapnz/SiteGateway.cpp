@@ -27,6 +27,9 @@
 #endif
 #include "R8Types.h"
 #include "R8Radio.h"
+#ifdef SITE_R11
+#include "R11Telemetry.h"
+#endif
 static_assert(SitePeers==r8::MaxStations,"radio registry mismatch");
 #endif
 
