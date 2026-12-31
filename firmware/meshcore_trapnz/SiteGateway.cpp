@@ -12,6 +12,16 @@
 #include "ReceiverChange.h"
 #include "BatActivity.h"
 #include "BenchTransport.h"
+#ifdef SITE_R8
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <new>
+#include "R8Types.h"
+#include "R8Radio.h"
+static_assert(SitePeers==r8::MaxStations,"radio registry mismatch");
+#endif
 
 namespace {
 using namespace site;
@@ -127,6 +137,9 @@ bool canProvision(const Peer *pending,unsigned count) {
          r.mode==TrialPaused && distinctTrial(r.data,pending,count);
 }
 
+#ifdef SITE_R8
+#include "R8Runtime.h"
+#endif
 void resources(const char *prefix,char *reply,size_t n) {
   nvs_stats_t stats={};
   const int entries=nvs_get_stats(nullptr,&stats)==ESP_OK ? int(stats.free_entries) : -1;
@@ -222,6 +235,10 @@ int connectSite() {
   // Upstream's cold boot fallback is March 2026. Catch that as well as epoch.
   const time_t floorTime=1796083200; // 2026-12-01 UTC
   if (time(nullptr)<floorTime) {
+#ifdef SITE_R8
+    if (line::active && *line::policy.ntp) configTime(0,0,line::policy.ntp,"pool.ntp.org");
+    else
+#endif
     configTime(0,0,"pool.ntp.org","time.cloudflare.com");
     start=millis();
     while (time(nullptr)<floorTime && millis()-start<9000) delay(100);
@@ -230,7 +247,7 @@ int connectSite() {
   return 0;
 }
 
-int request(bool probe, char *body, char *receipt, size_t &len) {
+int request(bool probe, char *body, char *receipt, size_t &len, size_t capacity=72) {
   WiFiClientSecure tls;
   tls.setCACert(probe ? change.ca : cfg.ca);
   tls.setHandshakeTimeout(10);
@@ -246,7 +263,7 @@ int request(bool probe, char *body, char *receipt, size_t &len) {
   http.addHeader("Content-Type",probe ? "text/plain" : "application/json");
   const int status=http.POST(reinterpret_cast<uint8_t*>(body),strlen(body));
   const int n=http.getSize();
-  if ((status==200 || status==201) && n>0 && n<72) {
+  if ((status==200 || status==201) && n>0 && size_t(n)<capacity) {
     WiFiClient *stream=http.getStreamPtr();
     if (stream && stream->readBytes(receipt,size_t(n))==size_t(n)) len=size_t(n);
   }
@@ -297,7 +314,13 @@ int proveReceiver(char *hash, char *confirmation) {
   return 200;
 }
 
+#ifdef SITE_R8
+#include "R8Delivery.h"
+#endif
 void runUpload() {
+#ifdef SITE_R8
+  if (line::active && change.phase!=ReceiverChange::PROBE) { line::runBatch(); return; }
+#endif
   Event event={};
   unsigned i;
   bool probe;
@@ -394,11 +417,69 @@ void trapGatewayBegin() {
     retryAt[i]=millis();
   }
   if (!restoreTrial()) return;
+#ifdef SITE_R8
+  if (!line::restore()) return;
+#endif
   if (xTaskCreate(uploader,"site-tls",16384,nullptr,1,&worker)!=pdPASS) return;
   ready=writable=true;
   trapGatewayStatus();
 }
 
+#ifdef SITE_R8
+
+// Site-only peers never enter the upstream login or command handler.
+bool siteLineActive() { return line::active || line::fault; }
+int siteCandidates(uint8_t hash,int *out,int base) {
+  if (!mutex || !line::online()) return 0;
+  Guard lock;
+  int n=0;
+  for (unsigned i=0;i<line::pool.registered();++i)
+    if (line::enabled[i] && line::prefix[i]==hash) out[n++]=base+int(i);
+  return n;
+}
+bool siteKey(unsigned index,uint8_t *key) {
+  if (!mutex || !line::online()) return false;
+  Guard lock;
+  linestore::Station st={};
+  if (!line::good(line::pool.describe(index,st)) || st.paused) return false;
+  memcpy(key,st.key,32);
+  return true;
+}
+bool siteRecord(const uint8_t *key,const uint8_t *data,size_t size,bool direct,
+                char *response,size_t cap) {
+  if (!mutex || !ready || !line::online() || !key || !data || size<9 || data[4]>>2) return false;
+  Guard lock;
+  if (!line::online() || window.active || saved || provisioning) return false;
+  size_t n=size;
+  while (n>5 && data[n-1]==0) --n;
+  char text[96];
+  if (size-n>15 || n<=5 || n-5>=sizeof text || memchr(data+5,0,n-5)) return false;
+  memcpy(text,data+5,n-5); text[n-5]=0;
+  linestore::Station st={};
+  if (!line::good(line::pool.lookup(key,st)) || st.paused) { ++rejected; return false; }
+  const bool first=!line::pending();
+  if (st.role==linestore::Role::tank) {
+    const time_t utc=time(nullptr);
+    if (!line::tanks[st.index] || !line::tanks[st.index]->accept(text,direct,millis(),
+            utc>=1796083200?uint32_t(utc):0)) { ++rejected; return false; }
+    ++received;
+    line::cooldown[st.index].reset();
+    line::schedule(true,first);
+    return false; // latest-value RAM cache is never a durable acknowledgement
+  }
+  linestore::Result rc=line::pool.ingest(key,text);
+  Event event={};
+  if (rc==linestore::Result::duplicate) ++duplicates;
+  else if (line::good(rc)) ++received;
+  else { ++rejected; ++line::refused; return false; }
+  if (!parseField(text,event)) return false;
+  if (rc!=linestore::Result::duplicate) line::schedule(event.kind==SPRUNG || event.kind==BatActivity,first);
+  if (!direct || !response || !cap) return false;
+  int len=snprintf(response,cap,"R8 STORED %s %lu",st.id,(unsigned long)event.seq);
+  return len>0 && size_t(len)<cap;
+}
+
+#endif
 void site::receiveFieldPlain(const uint8_t *peer, const uint8_t *data, size_t len) {
   if (!peer || !data || len<9) return;
   if (memcmp(data+5,"BA1,",4)) {
@@ -415,6 +496,9 @@ void site::receiveFieldPlain(const uint8_t *peer, const uint8_t *data, size_t le
 }
 
 void trapGatewayReceive(const uint8_t *peer, const char *text) {
+#ifdef SITE_R8
+  if (siteLineActive()) return;
+#endif
   if (!ready) return;
   Event event={};
   Guard lock;
@@ -451,6 +535,9 @@ void sitePoll() {
     return;
   }
   if (change.phase!=ReceiverChange::IDLE) return;
+#ifdef SITE_R8
+  if (line::active) { line::poll(); return; }
+#endif
   const unsigned lanes=laneCount();
   for (unsigned offset=0;offset<lanes;++offset) {
     const unsigned i=(cursor+offset)%lanes;
@@ -476,6 +563,10 @@ bool siteStartOta() {
   if (!mutex || !siteOtaPassword() || !siteUploadPassword()) return false;
   Guard lock;
   if (window.active || uploading || provisioning || saved || change.phase!=ReceiverChange::IDLE) return false;
+#ifdef SITE_R8
+  if (line::fault || failures || (line::active && line::pending())) return false;
+  for (unsigned i=0;i<laneCount();++i) if (journal[i].count) return false;
+#endif
   window.active=true;
   window.last=millis();
   return true;
@@ -494,6 +585,14 @@ void siteCommand(char *command, char *reply, size_t n) {
   if (!mutex) return;
   Guard lock;
   if (!strcmp(s,"status")) {
+#ifdef SITE_R8
+    if (siteLineActive()) {
+      snprintf(reply,n,"SITE OK %s peers=%u q=%u rx=%u sent=%u dup=%u reject=%u io=%u last=%d busy=%d ota=%d",
+               !ready || !line::online()?"fault":"ready",line::pool.registered(),line::pending(),
+               received,delivered,duplicates,rejected,failures,lastResult,int(uploading),int(window.active));
+      return;
+    }
+#endif
     snprintf(reply,n,"SITE OK %s q=%u,%u,%u,%u rx=%u sent=%u dup=%u reject=%u io=%u last=%d busy=%d ota=%d",
              saved?"reboot":ready?"ready":writable?"setup":"fault",
              unsigned(journal[0].count),unsigned(journal[1].count),
@@ -502,11 +601,20 @@ void siteCommand(char *command, char *reply, size_t n) {
   } else if (!strcmp(s,"resources")) {
     resources("SITE OK",reply,n);
   } else if (!strcmp(s,"trial") || !strncmp(s,"trial ",6)) {
+#ifdef SITE_R8
+    if (siteLineActive()) { snprintf(reply,n,"SITE ERR use site line"); return; }
+#endif
     trialCommand(s,reply,n,true);
   } else if (!strcmp(s,"ota-key")) {
     if (siteOtaPassword()) snprintf(reply,n,"SITE OK %s",otaKey);
   } else if (!strcmp(s,"upload-key")) {
     if (siteUploadPassword()) snprintf(reply,n,"SITE OK %s",uploadKey);
+#ifdef SITE_R8
+  } else if (!strcmp(s,"line") || !strncmp(s,"line ",5)) {
+    line::command(s,reply,n,true);
+  } else if (siteLineActive()) {
+    snprintf(reply,n,"SITE ERR line mode");
+#endif
   } else if (!writable || window.active || saved || uploading || change.phase!=ReceiverChange::IDLE) {
     snprintf(reply,n,"SITE ERR unavailable");
   } else if (!strcmp(s,"begin") && trialMode==TrialOn) {
@@ -540,6 +648,10 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
   if (!uploading && change.expired(millis())) change.clear();
   unsigned queued=0;
   for (unsigned i=0;i<laneCount();++i) queued+=journal[i].count;
+#ifdef SITE_R8
+  if (line::active) queued=line::pending();
+  if (line::fault) { snprintf(reply,n,"RX storage fault"); return; }
+#endif
   if (change.phase!=ReceiverChange::IDLE && !change.owned(admin)) {
     snprintf(reply,n,"RX busy with another admin");
     return;
@@ -548,7 +660,16 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
     resources("RX",reply,n);
     return;
   }
+#ifdef SITE_R8
+  if (!strcmp(s,"line") || !strncmp(s,"line ",5)) {
+    line::command(command+3,reply,n,false);
+    return;
+  }
+#endif
   if (!strcmp(s,"trial") || !strncmp(s,"trial ",6)) {
+#ifdef SITE_R8
+    if (line::active) { snprintf(reply,n,"RX use rx line show 0"); return; }
+#endif
     trialCommand(command+3,reply,n,false);
     return;
   }
@@ -557,7 +678,11 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
       char hash[65]={};
       fingerprint(cfg.ca,hash);
       snprintf(reply,n,"D5-01-r7 active %s:%u CA %.16s peers=%u q=%u check=%d",
-               cfg.host,unsigned(cfg.port),hash,laneCount(),queued,lastCheck);
+               cfg.host,unsigned(cfg.port),hash,
+#ifdef SITE_R8
+               line::active?line::pool.registered():
+#endif
+               laneCount(),queued,lastCheck);
     } else if (change.phase==ReceiverChange::VERIFIED) {
       snprintf(reply,n,"RX verified %s:%u -> %s:%u CA %.16s q=%u confirm: rx %s %s",
                cfg.host,unsigned(cfg.port),change.host,unsigned(change.port),change.digest,

@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""R8-only edits on top of the checked v1.19.0 repeater overlay."""
+from prepare import edit
+
+FILES = ("R8Types.h", "R8Radio.h", "R8Runtime.h", "R8Delivery.h", "TankFrame.h", "LineStore.h")
+
+
+def stage(changes, app):
+    mesh = app / "MyMesh.cpp"
+    head = app / "MyMesh.h"
+    main = app / "main.cpp"
+    site = app / "SiteGateway.cpp"
+    changes[site] = b'#define SITE_R8 1\n' + changes[site].replace(b'D5-01-r7', b'D5-01-r8')
+    changes[mesh] = changes[mesh].replace(b'D5-01-r7', b'D5-01-r8')
+    edit(changes, head, '#include <Mesh.h>', '#include <Mesh.h>\n#include "R8Radio.h"')
+    edit(changes, head, '  int  matching_peer_indexes[MAX_CLIENTS];', '''  int matching_peer_indexes[MAX_CLIENTS+SitePeers];
+  bool sensor_key_ok=false;
+  uint8_t sensor_key[32]={};
+  void sensorMessage(mesh::Packet*,const uint8_t*,const uint8_t*,const uint8_t*,size_t);
+  friend bool siteSensorAllowed(const uint8_t *key);''')
+    # Preserve native ACL dispatch order. Extra candidates have no ACL index.
+    boundary = "  return n;\n}\n\nvoid MyMesh::getPeerSharedSecret"
+    edit(changes, mesh, boundary,
+         "  n+=siteCandidates(*hash,matching_peer_indexes+n,MAX_CLIENTS);\n"+boundary)
+    anchor = "  int i = matching_peer_indexes[peer_idx];"
+    edit(changes, mesh, anchor, anchor + '''
+  sensor_key_ok=false;
+  if (i>=MAX_CLIENTS) {
+    memset(dest_secret,0,PUB_KEY_SIZE);
+    if (siteKey(i-MAX_CLIENTS,sensor_key) && siteSensorAllowed(sensor_key)) {
+      self_id.calcSharedSecret(dest_secret, sensor_key);
+      uint8_t valid=0;
+      for (int k=0;k<PUB_KEY_SIZE;++k) valid|=dest_secret[k];
+      sensor_key_ok=valid!=0;
+    }
+    return;
+  }''')
+    anchor = "  int i = matching_peer_indexes[sender_idx];\n  if (i < 0 || i >= acl.getNumClients()) {"
+    edit(changes, mesh, anchor, '''  int i = matching_peer_indexes[sender_idx];
+  if (i>=MAX_CLIENTS) {
+    if (type==PAYLOAD_TYPE_TXT_MSG && sensor_key_ok)
+      sensorMessage(packet,sensor_key,secret,data,len);
+    return;
+  }
+  if (i < 0 || i >= acl.getNumClients()) {''')
+    edit(changes, mesh, '    site::receiveFieldPlain(client->id.pub_key, data, len);',
+         '''    if (siteLineActive()) sensorMessage(packet,client->id.pub_key,secret,data,len);
+    else site::receiveFieldPlain(client->id.pub_key, data, len);''')
+    changes[mesh] += b'''
+extern MyMesh the_mesh;
+bool siteSensorAllowed(const uint8_t *key) {
+  if (!memcmp(the_mesh.self_id.pub_key,key,PUB_KEY_SIZE)) return false;
+  auto c=the_mesh.acl.getClient(key,PUB_KEY_SIZE);
+  return !c || (!c->shared_login && c->permissions==PERM_ACL_READ_ONLY);
+}
+void MyMesh::sensorMessage(mesh::Packet* packet,const uint8_t *key,const uint8_t *secret,
+                           const uint8_t *data,size_t len) {
+  // Same direct-route check as the nRF TankMeter sender. No automatic flooding
+  // of application receipts. Storage and radio acknowledgements are distinct.
+  const bool direct=packet->getRouteType()==ROUTE_TYPE_DIRECT && packet->path_len==0;
+  uint8_t buf[96]={};
+  if (!siteRecord(key,data,len,direct,(char*)buf+5,sizeof(buf)-5)) return;
+  uint32_t ts=getRTCClock()->getCurrentTimeUnique();
+  memcpy(buf,&ts,4);
+  buf[4]=(TXT_TYPE_PLAIN<<2);
+  mesh::Identity dest(key);
+  auto response=createDatagram(PAYLOAD_TYPE_TXT_MSG,dest,secret,buf,5+strlen((char*)buf+5));
+  if (response) sendDirect(response,packet->path,0,TXT_ACK_DELAY);
+}
+'''
+    changes[main] += b'\nunsigned siteBatteryMv() { return board.getBattMilliVolts(); }\n'

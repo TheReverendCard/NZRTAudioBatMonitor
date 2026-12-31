@@ -27,9 +27,10 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS bat_activity (
     UNIQUE(sensor_id,sequence))"""
 
 
-def settings(path):
+def settings(path, *, extended=False):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=receiver.unique_keys)
-    if not isinstance(cfg, dict) or set(cfg) - {"host", "port", "data_dir", "bat_sensors", "mqtt"}:
+    if not isinstance(cfg, dict) or set(cfg) - {"host", "port", "data_dir", "bat_sensors", "mqtt",
+                                          "tank_sensors", "tank_mqtt", "trap_sensors", "gateway"}:
         raise ValueError("Unsupported receiver settings")
     if not isinstance(cfg["host"], str):
         raise ValueError("Use an IPv4 address string")
@@ -44,7 +45,30 @@ def settings(path):
             or len(set(sensors)) != len(sensors) or not isinstance(cfg.get("mqtt", {}), dict)
             or not isinstance(cfg["data_dir"], str) or not cfg["data_dir"].strip()):
         raise ValueError("Invalid receiver settings")
-    return path.parent / cfg["data_dir"], str(host), port, frozenset(sensors), cfg.get("mqtt", {})
+    allowed = frozenset(sensors)
+    traps = cfg.get("trap_sensors")
+    if "trap_sensors" in cfg:
+        if (not isinstance(traps, list) or not all(isinstance(x, str) and ID.fullmatch(x) for x in traps)
+                or len(set(traps)) != len(traps) or allowed.intersection(traps)):
+            raise ValueError("Invalid trap bindings")
+        traps = frozenset(traps)
+    if traps is None and ("tank_sensors" in cfg or "gateway" in cfg):
+        traps = frozenset()
+    tanks = {}
+    if "tank_sensors" in cfg:
+        import tank_history
+        tanks = tank_history.settings(cfg["tank_sensors"], allowed | (traps or set()))
+    publisher = cfg.get("tank_mqtt", {})
+    if not isinstance(publisher, dict) or (publisher and not tanks):
+        raise ValueError("Tank publisher needs tank bindings")
+    health = {}
+    if "gateway" in cfg:
+        import gateway_health
+        health = gateway_health.settings(cfg["gateway"])
+        if health["id"] in allowed or health["id"] in tanks or health["id"] in (traps or ()):
+            raise ValueError("Gateway needs a distinct identity")
+    base = (path.parent / cfg["data_dir"], str(host), port, allowed, cfg.get("mqtt", {}))
+    return base + (traps, tanks, publisher, health) if extended else base
 
 
 def prepare(root):
@@ -101,14 +125,34 @@ def validate_activity(obj):
             raise ValueError
 
 
-def save(database, allowed, body):
+def save(database, allowed, body, *, traps=None, tanks=None, health=None):
     obj = json.loads(body.decode("ascii"), object_pairs_hook=receiver.unique_keys)
     if not isinstance(obj, dict):
         raise ValueError
+    sensor = obj.get("sensor_id")
+    if not isinstance(sensor, str) or not ID.fullmatch(sensor):
+        raise ValueError
+    if obj.get("event") == "GatewayHealth":
+        if not health or sensor != health["id"]:
+            return 403, sensor, 0
+        import gateway_health
+        return gateway_health.save(database, health, obj)
+    if health and sensor == health["id"]:
+        return 403, sensor, 0
+    if obj.get("event") == "TankReading":
+        if not tanks or sensor not in tanks:
+            return 403, sensor, 0
+        import tank_history
+        status, sensor, sequence = tank_history.save(database, tanks, obj)
+        return status, sensor, f"{obj['boot']} {sequence}"
+    if tanks and sensor in tanks:
+        return 403, sensor, 0
     if obj.get("event") != "BatActivity":
         sensor, seq, date = receiver.validate(body)
         if sensor in allowed and (obj["event"] != "Heartbeat" or "status" in obj):
             raise ValueError
+        if traps is not None and sensor not in allowed and sensor not in traps:
+            return 403, sensor, seq
         return receiver.persist(database, sensor, seq, date, body), sensor, seq
     validate_activity(obj)
     sensor, seq = obj["sensor_id"], obj["sequence"]
@@ -192,7 +236,8 @@ class BatHandler(receiver.EventHandler):
         if len(self.headers.get_all("Content-Type", [])) != 1 or self.headers.get_content_type() != "application/json":
             return self.reply(415)
         try:
-            status, sensor, seq = save(self.server.database, self.server.allowed, body)
+            status, sensor, seq = save(self.server.database, self.server.allowed, body,
+                                       traps=self.server.traps, tanks=self.server.tanks, health=self.server.health)
         except (ValueError, TypeError, OverflowError):
             return self.reply(400)
         except sqlite3.Error:
@@ -203,11 +248,22 @@ class BatHandler(receiver.EventHandler):
 
 
 class BatReceiver(receiver.Receiver):
-    def __init__(self, root, host, port, allowed):
+    def __init__(self, root, host, port, allowed, *, traps=None, tanks=None, health=None):
+        self.traps, self.tanks, self.health = traps, tanks, health
         self.allowed = allowed
         self.stream, secret = stream_info(root)
         self.pull_auth = b"Bearer " + secret
         super().__init__(root, host, port)
+        try:
+            if tanks:
+                import tank_history
+                tank_history.prepare(self.database)
+            if health:
+                import gateway_health
+                gateway_health.prepare(self.database, health)
+        except Exception:
+            self.server_close()
+            raise
         self.RequestHandlerClass = BatHandler
 
 
@@ -226,7 +282,7 @@ def publish_loop(database, mqtt, base, stop):
 
 
 def run(config, action):
-    root, host, port, allowed, mqtt = settings(config)
+    root, host, port, allowed, mqtt, traps, tanks, publisher, health = settings(config, extended=True)
     if action == "init":
         receiver.setup(root, host)
     if action == "enable" and not (root / "events.sqlite3").is_file():
@@ -244,20 +300,31 @@ def run(config, action):
         print("Restored previous certificate. Match its original address before serving.")
         return
     stop = Event()
-    with BatReceiver(root, host, port, allowed) as server:
+    with BatReceiver(root, host, port, allowed, traps=traps, tanks=tanks, health=health) as server:
         fingerprint = hashlib.sha256(server.ca_pem).hexdigest()[:16]
         print(f"HTTPS receiver {host}:{port}, CA {fingerprint}, {len(allowed)} bat bindings", flush=True)
-        worker = None
-        if mqtt:
-            worker = Thread(target=publish_loop, args=(server.database, mqtt, config.parent, stop), daemon=True)
+        workers = []
+
+        def launch(fn, *args):
+            worker = Thread(target=fn, args=(server.database, *args, config.parent, stop), daemon=True)
             worker.start()
+            workers.append(worker)
+
         try:
+            if mqtt:
+                launch(publish_loop, mqtt)
+            if publisher:
+                import tank_history
+                launch(tank_history.publish_loop, tanks, publisher)
+            if health:
+                import gateway_health
+                launch(gateway_health.monitor, health)
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             stop.set()
-            if worker:
+            for worker in workers:
                 worker.join(timeout=12)
 
 

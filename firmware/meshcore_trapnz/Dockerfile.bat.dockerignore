@@ -2,3 +2,5 @@
 !bat_receiver.py
 !bat_mqtt.py
 !receiver.py
+!tank_history.py
+!gateway_health.py

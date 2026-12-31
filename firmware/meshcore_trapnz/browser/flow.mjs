@@ -29,15 +29,15 @@ export async function parsePlan(input) {
   const base64 = parts.join('');
   const pem = '-----BEGIN CERTIFICATE-----\n' + parts.join('\n') + '\n-----END CERTIFICATE-----\n';
   requireThat(pem.length <= 1800 && btoa(atob(base64)) === base64, 'Invalid public certificate.');
-  // Exactly the bytes that r5, r6 and r7 rebuild, including the last line feed.
+  // Exactly the bytes that r5 through r8 rebuild, including the last line feed.
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pem));
   return Object.freeze({host:m[1], port:m[2], address:m[1]+':'+m[2],
     ca:hex(new Uint8Array(digest)).slice(0,16), lines:Object.freeze(lines)});
 }
 
 export function active(reply) {
-  const m = /^D5-01-r([567]) active ([\d.]+:\d+) CA ([a-f0-9]{16}) peers=(\d+) q=(\d+) check=(-?\d+)$/.exec(reply);
-  requireThat(m, 'Expected an active r5, r6 or r7 gateway.  Inspect status before continuing.');
+  const m = /^D5-01-r([5678]) active ([\d.]+:\d+) CA ([a-f0-9]{16}) peers=(\d+) q=(\d+) check=(-?\d+)$/.exec(reply);
+  requireThat(m, 'Expected an active r5, r6, r7 or r8 gateway.  Inspect status before continuing.');
   return {revision:m[1], address:m[2], ca:m[3], peers:+m[4], queue:+m[5], check:+m[6]};
 }
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Optional integration test using a private loopback-only Mosquitto 2.x process."""
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
@@ -99,8 +100,9 @@ class BrokerIntegration(unittest.TestCase):
             conn.execute("""CREATE TABLE bat_activity(
                 cursor INTEGER PRIMARY KEY, sensor_id TEXT, sequence INTEGER, date TEXT,
                 received_at TEXT, battery_voltage REAL, event_id TEXT UNIQUE, published INTEGER DEFAULT 0)""")
-            conn.execute("""INSERT INTO bat_activity VALUES (1, 'bench.01', 3, '2026-09-01T01:02:03Z',
-                            '2026-09-01 01:02:15', 3.72, 'bench.01:3', 0)""")
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            conn.execute("""INSERT INTO bat_activity VALUES (1, 'bench.01', 3, ?,
+                            ?, 3.72, 'bench.01:3', 0)""", (stamp, stamp))
 
         live, received = self.subscribe()  # SUBACK before any publications
         settings = {"host": HOST, "port": self.port}
@@ -113,6 +115,7 @@ class BrokerIntegration(unittest.TestCase):
         self.assertEqual(discovery["state_topic"], EVENT)
         self.assertEqual(discovery["event_types"], ["BatActivity"])
         self.assertEqual((event.topic, event.qos, event.retain), (EVENT, 1, False))
+        self.assertTrue(0 < event.properties.MessageExpiryInterval <= 300)
         data = json.loads(event.payload)
         self.assertEqual(data["event_type"], "BatActivity")
         self.assertEqual(data["event_id"], "bench.01:3")

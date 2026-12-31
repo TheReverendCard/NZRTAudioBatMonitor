@@ -34,12 +34,12 @@ test('normalise CRLF and rebuild the exact LF certificate fingerprint',async()=>
   assert.equal(p.ca,expected.slice(0,16));
   assert.deepEqual(await parsePlan(input.replaceAll('\n','\r\n')+'\r\n'),p);
 });
-test('support r5, r6 and r7 and reject unknown revisions before staging',async()=>{
-  for (const revision of ['5','6','7']) {
+test('support r5 through r8 and reject unknown revisions before staging',async()=>{
+  for (const revision of ['5','6','7','8']) {
     const current=before.replace('r5','r'+revision);
     assert.equal(active(current).revision,revision);
   }
-  for (const revision of ['4','8','70','7-beta']) {
+  for (const revision of ['4','9','80','8-beta']) {
     const {change,sent}=make([before.replace('r5','r'+revision)]);
     await assert.rejects(()=>change.stage(),/Expected an active/);
     assert.deepEqual(sent,['rx status']);
