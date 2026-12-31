@@ -271,6 +271,18 @@ public:
     return ready && bound==1 && !used && trialImage(expected,j,paused) &&
            load(station(0),actual,S) && !memcmp(expected,actual,S-4);
   }
+  // The trial may have progressed, filled gaps or changed pause state.
+  // Never accept a different first binding or forget a migrated decision.
+  bool retainsImport(const trapbridge::Journal &j) {
+    Byte seedImage[S], actual[S];
+    if (!ready || !bound || !trialImage(seedImage,j,false) || !load(station(0),actual,S) ||
+        memcmp(seedImage,actual,81) || Role(actual[94])!=Role::acoustic ||
+        get(actual+82,4)<j.high || get(actual+86,4)<j.lastUtc ||
+        get(actual+96,4)<get(seedImage+96,4)) return false;
+    for (unsigned k=0;k<64 && k<j.high;++k)
+      if (((j.seen>>k)&1) && !seen(actual,j.high-k)) return false;
+    return true;
+  }
   Result describe(unsigned i,Station &out) {
     if (!ready) return Result::io;
     if (i>=bound) return Result::unknown;

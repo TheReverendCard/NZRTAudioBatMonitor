@@ -39,6 +39,7 @@ def harness():
   if (tag && ++tagBoundary==cut) powerCut();
   nv[key]=string((const char*)data,len);
   if (tag && ++tagBoundary==cut) powerCut();
+  if (cut==AFTER_REDO && !strcmp(key,"line8redo")) powerCut();
   return ESP_OK;"""),
         ("int posts=0;", "int posts=0; std::deque<std::pair<int,string>> responses;"),
         ("++posts; return 201;", """++posts; assert(!responses.empty());
@@ -61,7 +62,7 @@ PRELUDE = r"""
 #define SITE_R8_FILE "temporary-line8.bin"
 // The line8 marker transitions from absent to Building, Sealed and Published.
 enum Cut { NO_CUT, BEFORE_PENDING, AFTER_PENDING, BEFORE_SEALED, AFTER_SEALED,
-           BEFORE_ACTIVE, AFTER_ACTIVE };
+           BEFORE_ACTIVE, AFTER_ACTIVE, AFTER_REDO };
 Cut cut=NO_CUT;
 unsigned tagBoundary=0;
 bool lowSpace=false, denyTrial=false;
@@ -259,6 +260,59 @@ void migrate(const string &step) {
   }
   assert(line::online() && nv.at("trial7")==before.at("trial7") && nv.at("cfg")==before.at("cfg"));
 }
+void continuous(const string &step) {
+  if (step=="chain-empty") {
+    assert(ready && !trialMode && usb("site line init")=="SITE OK line active");
+    return;
+  }
+  if (step=="chain-new" || step=="chain-paused") {
+    assert(ready && !siteLineActive() && journal[0].high==1);
+    for (unsigned n=2;n<=3;++n) {
+      string text="BA1,"+std::to_string(n)+",1800000000,3805";
+      trapGatewayReceive(peers[0].key,text.c_str());
+      upload({{201,"STORED "+bat+" "+std::to_string(n)}});
+    }
+    assert(journal[0].high==3 && journal[0].seen==7 && !journal[0].count);
+    if (step=="chain-paused")
+      assert(usb("site trial off "+bat).find("trial=paused")!=string::npos);
+    return;
+  }
+  if (step=="chain-init") {
+    assert(usb("site line").find("init=3")!=string::npos);
+    assert(usb("site line init")=="SITE OK line active");
+    return;
+  }
+  assert(ready && line::online());
+  const string fourth="BA1,4,1800000001,3805";
+  if (step=="chain-cut") {
+    cut=AFTER_REDO;
+    record(0,fourth);
+    assert(false);
+  } else if (step=="chain-resume") {
+    assert(admin("rx line show 0")=="RX 0 bat "+bat+" paused q=0 high=3 through=3 hold=0");
+    assert(admin("rx line resume 0 "+bat).find(" active ")!=string::npos);
+  } else if (step=="chain-deliver") {
+    assert(line::pending()==1 && !siteStartOta());
+    assert(record(0,fourth)=="R8 STORED "+bat+" 4");
+    upload({{200,"STORED "+bat+" 4"}});
+    assert(!line::pending());
+  } else if (step=="chain-done") {
+    assert(!line::pending() && record(0,fourth)=="R8 STORED "+bat+" 4");
+    assert(!line::pending() && line::pool.registered()==1);
+    assert(admin("rx line show 0").find("high=4 through=4")!=string::npos);
+  } else {
+    assert(step=="chain-send");
+    assert(admin("rx line show 0")=="RX 0 bat "+bat+" active q=0 high=3 through=3 hold=0");
+    linestore::Station st={};
+    assert(line::pool.describe(0,st)==linestore::Result::ok && st.lastUtc==1800000000);
+    for (auto octet:st.key) assert(octet==0xaa);  // full key, including a paused import
+    for (unsigned n=1;n<=3;++n)
+      assert(record(0,"BA1,"+std::to_string(n)+",1800000000,3805").empty());
+    assert(!line::pending() && record(0,fourth)=="R8 STORED "+bat+" 4");
+    upload({{201,""}});  // server committed but no usable receipt arrived
+    assert(line::pending()==1 && !siteStartOta());
+  }
+}
 void checkClock(const string &step) {
   const auto before=nv;
   assert(ready && !journal[0].count && (!siteLineActive() || (line::online() && !line::pending())));
@@ -314,6 +368,7 @@ int main(int argc,char **argv) {
   expectedCA=cfg.ca;
   expectedBearer=string("Bearer ")+cfg.token;
   if (bootTest) checkClock(step);
+  else if (step.find("chain-")==0) continuous(step);
   else if (step=="new") initialise();
   else if (step=="recover") recover();
   else if (step=="after-hold") afterHold();
@@ -377,6 +432,7 @@ class R8DeviceTest(unittest.TestCase):
         self.assertEqual(boot("drained"), [])
         media = folder / "temporary-line8.bin"
         self.check_migration(folder, boot)
+        self.check_contiguous(folder, boot)
         for absent in ("nv-cfg", "nv-line8held", "nv-line8", "nv-line8redo", "all-nvs"):
             with self.subTest(absent=absent):
                 orphan = folder / absent.replace("nv-", "missing-")
@@ -393,6 +449,70 @@ class R8DeviceTest(unittest.TestCase):
         media.write_bytes(damaged)
         self.assertEqual(boot("damaged"), [])
         self.assertEqual(media.read_bytes(), damaged)
+
+    def check_contiguous(self, folder, boot):
+        # Use only the original r7 blobs from the simulated device.
+        base = folder / "source"
+        base.mkdir()
+        for key in ("ap", "upload", "cfg", "trial7"):
+            shutil.copy(folder / ("nv-" + key), base)
+        empty = shutil.copytree(base, folder / "no-trial")
+        (empty / "nv-trial7").unlink()
+        boot("chain-empty", empty)
+        media = "temporary-line8.bin"
+        for paused in (False, True):
+            root = shutil.copytree(base, folder / ("paused" if paused else "contiguous"))
+            records = boot("chain-paused" if paused else "chain-new", root)
+            self.assertEqual([r["sequence"] for r in records], [2, 3])
+            original = (root / "nv-trial7").read_bytes()
+            boot("chain-init", root)
+            if paused:
+                self.assertEqual(boot("chain-resume", root), [])
+            # Stop immediately after publishing redo, before the data write.
+            # A lost inactive footer must be repairable. The old redo for
+            # the previous transaction must never be replayed as the new one.
+            abrupt = shutil.copytree(root, folder / (root.name + "-pending"))
+            self.assertEqual(boot("chain-cut", abrupt, expected=77), [])
+            wrong = shutil.copytree(abrupt, folder / (root.name + "-wrong-redo"))
+            shutil.copy(root / media, wrong)
+            before = (wrong / media).read_bytes()
+            self.assertEqual(boot("damaged", wrong), [])
+            self.assertEqual((wrong / media).read_bytes(), before)
+            data = bytearray((abrupt / media).read_bytes())
+            sequence = int.from_bytes((abrupt / "nv-line8redo").read_bytes()[8:12], "little")
+            self.assertEqual(sequence % 2, 1)
+            inactive = len(data) - 32 + 16 * (((sequence >> 1) & 1) ^ 1)
+            data[inactive:inactive+7] = b"partial"
+            (abrupt / media).write_bytes(data)
+            self.assertEqual(boot("chain-deliver", abrupt)[0]["sequence"], 4)
+            self.assertEqual(boot("chain-done", abrupt), [])
+            snapshot = {f: (root / f).read_bytes() for f in (media, "nv-line8redo")}
+            fourth, = boot("chain-send", root)
+            bat_receiver.validate_activity(fourth)
+            self.assertEqual(fourth["sequence"], 4)
+            # Each substitution is individually well formed. Reject mixed
+            # generations or lost source metadata before modifying any file.
+            for fault in ("empty", "old-file", "old-marker", "missing-trial", "old-trial", "old-format"):
+                with self.subTest(paused=paused, fault=fault):
+                    damaged = shutil.copytree(root, folder / (root.name + "-" + fault))
+                    if fault == "empty":
+                        shutil.copy(empty / media, damaged)
+                    elif fault == "old-file":
+                        (damaged / media).write_bytes(snapshot[media])
+                    elif fault == "old-marker":
+                        (damaged / "nv-line8redo").write_bytes(snapshot["nv-line8redo"])
+                    elif fault == "missing-trial":
+                        (damaged / "nv-trial7").unlink()
+                    elif fault == "old-trial":
+                        shutil.copy(base / "nv-trial7", damaged)
+                    else:
+                        (damaged / "nv-line8redo").write_bytes(bytes(1))
+                    old = {p.name: p.read_bytes() for p in damaged.iterdir()}
+                    self.assertEqual(boot("damaged", damaged), [])
+                    self.assertEqual({p.name: p.read_bytes() for p in damaged.iterdir()}, old)
+            self.assertEqual(boot("chain-deliver", root), [fourth])
+            self.assertEqual(boot("chain-done", root), [])
+            self.assertEqual((root / "nv-trial7").read_bytes(), original)
 
     def check_migration(self, folder, boot):
         # Recover the untouched r7 blobs.  Deliver 3 before 2 so a migration

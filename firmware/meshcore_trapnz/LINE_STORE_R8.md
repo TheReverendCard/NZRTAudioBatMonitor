@@ -16,6 +16,12 @@
 
 Provide an exclusive range of `Store::bytes` bytes, initially all 0xff, with ordered, durable writes on success.  The publication byte at offset 16 must change atomically even on error.  A failed larger write may tear within its own range.  The store writes and reads back a checksummed redo, publishes it, writes and verifies the records, then clears the marker.  It stops on I/O uncertainty.  Remount and reconcile the same operation before proceeding.  A failed mount must never trigger formatting.  Readback alone cannot prove a filesystem has flushed its caches.  Verify the adapter's durability, isolation, write latency and wear under physical power cuts before use.
 
+### ESP32 adapter with init=3
+
+The 235,238-byte store is followed by two alternating 16-byte progress tags.  Each has a random 64-bit generation, a 32-bit step and a 32-bit running check over the redo contents.  The adapter keeps a corresponding 16-byte record in NVS (`line8redo`).  An even step names a completed file tag.  An odd step keeps the previous file tag and identifies the one redo allowed to finish.  Verify the saved progress and the redo before replay.  Write and read back the other tag before publishing the completed step in NVS.  Refuse exhausted counters.  A published store must also preserve the original imported trial, owner, role, deployment ID and replay history.  Pause, normal gap filling and changes to the receiver or CA remain possible.
+
+The previous format is incompatible.  Never mix a file and NVS from separate backups.  These checks detect accidental mismatches in the tested cases.  They cannot detect a coordinated rollback or guarantee durable writes.  The two tags can occupy the same flash page.  One additional tag write and two NVS updates per transaction require real wear, power-loss and latency tests.  Preserve the paired records for diagnosis on any fault.
+
 Media bytes equal 230 plus 182 per configured station and 23 per configured event.  The RAM index uses 8 bytes per station and 2 per event plus fixed object overhead.  Budget buffers, lock contention, retries, network tasks, the filesystem and free space separately.  LNS2 uses 16-bit slot indices.  Each configured count has a maximum of 65,534.  Duplicate checks can scan a single sender's pending records.
 
 ## Repeatable checks

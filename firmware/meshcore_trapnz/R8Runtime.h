@@ -7,50 +7,103 @@ using linestore::Result;
 using linestore::Delivery;
 using namespace r8;
 
-// The redo switch lives in a separate NVS item. SPIFFS holds the checked
-// records. Do not format or recreate missing media on boot. A bad readback
-// freezes the store. Actual power-failure behaviour still needs bench tests.
+// Alternate two tags at the end of the file. An even NVS step selects
+// a completed tag. Its odd successor keeps the old tag valid and binds
+// the one permitted redo. Never replay onto an unrelated file. This is
+// accidental mismatch detection, not protection against coordinated rollback.
 #ifndef SITE_R8_FILE
 #define SITE_R8_FILE "/spiffs/site-line8.bin"
 #endif
 constexpr char DraftFile[]=SITE_R8_FILE ".part";
+struct FileTag {
+  uint64_t generation;
+  uint32_t step, check;
+};
+static_assert(sizeof(FileTag)==16,"line store tag layout");
+constexpr unsigned TagBytes=2*sizeof(FileTag);
 struct Media {
   bool staging=false;
   const char *path() const { return staging ? DraftFile : SITE_R8_FILE; }
   FILE *f=nullptr;
-  uint8_t marker=0;
-  unsigned operations=0;
-  bool opening=false;
+  FileTag savedTag={}, stable={};
+  unsigned length=0, operations=0;
+  bool opening=false, prepared=false;
+  uint32_t proposed=0;
+  uint8_t marker() const { return uint8_t(savedTag.step&1u); }
   void closeFile() { if (f) fclose(f); f=nullptr; }
-  bool openExisting(unsigned length) {
+  unsigned tagOffset(uint32_t step) const {
+    return length+((step>>1)&1u)*sizeof(FileTag);
+  }
+  bool openExisting(unsigned bytes) {
     closeFile();
+    length=bytes;
+    prepared=false;
     f=fopen(path(),"r+b");
-    return f && !fseek(f,0,SEEK_END) && ftell(f)==long(length) &&
-           loadItem("line8redo",marker)==GOOD && marker<=1;
+    if (!f || fseek(f,0,SEEK_END) || ftell(f)!=long(bytes+TagBytes) ||
+        loadItem("line8redo",savedTag)!=GOOD || !savedTag.generation ||
+        savedTag.step==UINT32_MAX || fseek(f,long(tagOffset(savedTag.step)),SEEK_SET) ||
+        fread(&stable,1,sizeof stable,f)!=sizeof stable) return false;
+    if (stable.generation!=savedTag.generation || stable.step!=(savedTag.step&~1u)) return false;
+    if (marker()) return true; // inactive tag may be incomplete during redo
+    FileTag other={};
+    if (stable.check!=savedTag.check || fseek(f,long(tagOffset(savedTag.step^2u)),SEEK_SET) ||
+        fread(&other,1,sizeof other,f)!=sizeof other) return false;
+    // A clean but older NVS copy can still point to the previous slot.
+    return other.generation!=stable.generation || other.step<=stable.step;
   }
   bool read(unsigned offset,uint8_t *data,size_t len) {
     if (!(++operations%128)) delay(1);
-    if (!f || fseek(f,long(offset),SEEK_SET) || fread(data,1,len,f)!=len) return false;
-    if (!opening && offset<=16 && len>16-offset) data[16-offset]=marker;
+    if (!f || offset>length || len>length-offset || fseek(f,long(offset),SEEK_SET) ||
+        fread(data,1,len,f)!=len) return false;
+    if (!opening && offset<=16 && len>16-offset) data[16-offset]=marker();
+    // LineStore reads the whole redo and verifies its own trailing CRC.
+    if (offset==17 && marker() && (len<4 ||
+        linestore::crc(data,len-4,stable.check)!=savedTag.check)) return false;
     return true;
   }
-  bool write(unsigned offset,const uint8_t *data,size_t len) {
-    if (!f) return false;
-    if (offset==16 && len==1) {
-      if (!saveItem("line8redo",*data) || loadItem("line8redo",marker)!=GOOD) return false;
-      return marker==*data;
-    }
-    if (fseek(f,long(offset),SEEK_SET) || fwrite(data,1,len,f)!=len || fflush(f)) return false;
+  bool persist(unsigned offset,const uint8_t *data,size_t len) {
+    if (!f || fseek(f,long(offset),SEEK_SET) || fwrite(data,1,len,f)!=len || fflush(f)) return false;
     if (opening) return true;
-    // Close before verification so verification crosses the file boundary.
     int rc=fclose(f); f=nullptr;
     if (rc) return false;
     f=fopen(path(),"r+b");
     return f!=nullptr;
   }
+  bool publish(uint8_t target) {
+    if (target>1 || target==marker() || savedTag.step>=UINT32_MAX-1u) return false;
+    FileTag next=savedTag, verified={};
+    ++next.step;
+    if (target) {
+      if (!prepared) return false;
+      next.check=proposed;
+    } else {
+      // The prior tag stays untouched until the atomic NVS switch. A torn
+      // inactive tag is repaired by replaying the same verified transaction.
+      unsigned pos=tagOffset(next.step);
+      if (!persist(pos,reinterpret_cast<const uint8_t*>(&next),sizeof next) ||
+          fseek(f,long(pos),SEEK_SET) || fread(&verified,1,sizeof verified,f)!=sizeof verified ||
+          memcmp(&verified,&next,sizeof next)) return false;
+    }
+    if (!saveItem("line8redo",next) || loadItem("line8redo",verified)!=GOOD ||
+        memcmp(&verified,&next,sizeof next)) return false;
+    savedTag=next;
+    if (!target) stable=next;
+    prepared=false;
+    return true;
+  }
+  bool write(unsigned offset,const uint8_t *data,size_t len) {
+    if (!f || offset>length || len>length-offset) return false;
+    if (offset==16 && len==1) return publish(*data);
+    if (offset==17) {
+      if (marker() || len<4) return false;
+      proposed=linestore::crc(data,len-4,stable.check);
+      prepared=true;
+    }
+    return persist(offset,data,len);
+  }
   bool room(unsigned length) const {
     const size_t total=SPIFFS.totalBytes(), used=SPIFFS.usedBytes();
-    return used<=total && total-used>=length+total/4;
+    return used<=total && total-used>=length+TagBytes+total/4;
   }
   bool provision(unsigned length) {
     if (!staging || !room(length)) return false;
@@ -65,7 +118,11 @@ struct Media {
       count+=n;
       if (count%8192==0) delay(1);
     }
-    return ::close(fd)==0 && count==length && saveItem("line8redo",marker) && openExisting(length);
+    FileTag tags[2]={};
+    esp_fill_random(&tags[0].generation,sizeof tags[0].generation);
+    const bool complete=count==length && tags[0].generation &&
+                        ::write(fd,tags,sizeof tags)==ssize_t(sizeof tags);
+    return ::close(fd)==0 && complete && saveItem("line8redo",tags[0]) && openExisting(length);
   }
 };
 Media medium;
@@ -121,7 +178,7 @@ bool refresh(unsigned i) {
 }
 // "line8" is one atomic NVS blob. Only a Published marker ever admits
 // messages. Bind pending work to the unchanged, drained r7 configuration.
-constexpr uint32_t Building=0x38424c44u, Sealed=0x38534541u, Published=Pool::bytes;
+constexpr uint32_t Building=0x39424c44u, Sealed=0x39534541u, Published=Pool::bytes+TagBytes;
 struct Activation { uint32_t state, source; };
 Activation stage={};
 using Holds=uint8_t[(MaxStations+7)/8];
@@ -132,7 +189,7 @@ int presence(const char *path) {
 }
 bool pristine() {
   Activation a={};
-  uint8_t redo=0;
+  FileTag redo={};
   Holds bitmap={};
   Policy p={};
   return loadItem("line8",a)==MISSING && loadItem("line8redo",redo)==MISSING &&
@@ -153,8 +210,8 @@ bool sourceRecord(TrialRecord &r,uint32_t &sum) {
     if (got!=GOOD || r.mode!=trialMode || !validTrial(r) || !Pool::canImport(r.data) ||
         !siteSensorAllowed(r.data.owner)) return false;
   } else if (got!=MISSING) return false;
-  sum=linestore::crc(reinterpret_cast<const uint8_t*>(&r),sizeof r,
-                     linestore::crc(reinterpret_cast<const uint8_t*>(&cfg),sizeof cfg));
+  sum=linestore::crc(reinterpret_cast<const uint8_t*>(&cfg),sizeof cfg);
+  if (trialMode) sum=linestore::crc(reinterpret_cast<const uint8_t*>(&r),sizeof r,sum);
   return true;
 }
 bool resumable(uint32_t sum) {
@@ -171,6 +228,18 @@ bool activate() {
   nextHealth=nextSample=nextBatch=millis();
   return true;
 }
+// Receiver address and CA may legitimately rotate after activation. Only
+// the immutable legacy trial is the anchor once a shared store is published.
+uint32_t trialAnchor(const TrialRecord &r) {
+  return trialMode ? linestore::crc(reinterpret_cast<const uint8_t*>(&r),sizeof r) : 0;
+}
+bool originalTrial(uint32_t anchor,TrialRecord &trial) {
+  if (cfg.count) return false;
+  auto result=loadItem("trial7",trial);
+  if (trialMode ? (result!=GOOD || trial.mode!=trialMode || !validTrial(trial)) :
+                  result!=MISSING) return false;
+  return trialAnchor(trial)==anchor;
+}
 bool restore() {
   Activation a={};
   ReadResult r=loadItem("line8",a);
@@ -183,8 +252,10 @@ bool restore() {
     return (sourceRecord(trial,sum) && resumable(sum)) || stopLine();
   }
   Holds bitmap={};
-  if (presence(DraftFile)!=0 || loadItem("line8held",bitmap)!=GOOD ||
-      !medium.openExisting(Pool::bytes) || !pool.mount()) return stopLine();
+  TrialRecord original={};
+  if (!originalTrial(a.source,original) || presence(DraftFile)!=0 || loadItem("line8held",bitmap)!=GOOD ||
+      !medium.openExisting(Pool::bytes) || !pool.mount() ||
+      (trialMode && !pool.retainsImport(original.data))) return stopLine();
   for (unsigned i=0;i<MaxStations;++i) held[i]=(bitmap[i/8]&(1u<<(i%8)))!=0;
   ReadResult settings=loadItem("line8cfg",policy);
   if (settings==BAD || !policy.valid()) return stopLine();
@@ -195,7 +266,7 @@ bool verifyImport(const TrialRecord &r) {
   if (loadItem("line8held",bitmap)!=GOOD) return false;
   for (auto v:bitmap) if (v) return false;
   // Never replay a redo log while deciding whether a sealed file is genuine.
-  if (!medium.openExisting(Pool::bytes) || medium.marker || !pool.mount()) return false;
+  if (!medium.openExisting(Pool::bytes) || medium.marker() || !pool.mount()) return false;
   return trialMode ? pool.exactImport(r.data,trialMode==TrialPaused) :
                      (!pool.registered() && !pool.queued());
 }
@@ -221,7 +292,7 @@ bool initialiseLine(bool retry) {
     if (presence(SITE_R8_FILE)!=0 || draft<0 ||
         (draft && ::unlink(DraftFile)!=0)) return stopLine();
     medium.staging=true;
-    medium.marker=0;
+    medium.prepared=false;
     Holds clear={};
     if (!saveItem("line8held",clear) || !medium.provision(Pool::bytes)) return stopLine();
     medium.opening=true;
@@ -242,7 +313,7 @@ bool initialiseLine(bool retry) {
     if (presence(SITE_R8_FILE)!=0 || ::rename(DraftFile,SITE_R8_FILE)) return stopLine();
   }
   medium.staging=false;
-  if (presence(DraftFile)!=0 || !verifyImport(r) || !checkpoint(Published,sum)) return stopLine();
+  if (presence(DraftFile)!=0 || !verifyImport(r) || !checkpoint(Published,trialAnchor(r))) return stopLine();
   return activate();
 }
 unsigned pending() {
@@ -269,7 +340,7 @@ void command(char *s,char *out,size_t n,bool usb) {
   const char *pre=usb?"SITE OK":"RX";
   snprintf(out,n,"%s line refused",usb?"SITE ERR":"RX error");
   if (!strcmp(s,"line")) {
-    snprintf(out,n,"%s line=%s stations=%u/%u events=%u/%u blocked=%u refused=%u init=2",pre,
+    snprintf(out,n,"%s line=%s stations=%u/%u events=%u/%u blocked=%u refused=%u init=3",pre,
       fault?"fault":active?"active":stage.state?"pending":"legacy",pool.registered(),MaxStations,pool.queued(),
       Events,blocked(),refused);
     return;
