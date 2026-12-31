@@ -338,6 +338,54 @@ void flipStationByte() {
   file.close();
   assert(file.good());
 }
+void tlsCleanup(const string &step) {
+  assert(ready && line::online() && !line::pending());
+  if (step=="tls-reboot") {
+    assert(admin("rx line show 0").find("q=0 high=6 through=6 hold=0")!=string::npos);
+    assert(admin("rx fault")=="RX fault=clear log=none" && !failures);
+    return;
+  }
+  // Negative control. The original unguarded mock must expose the fault.
+  {
+    WiFiClientSecure plain;
+    plain.connectMock();
+    plain.stop();
+  }
+  assert(socketCloses==1 && zeroCloses==1);
+  socketCloses=zeroCloses=0;
+  {
+    SiteTlsClient client;
+    WiFiClientSecure &borrowed=client;
+    borrowed.stop(); // no connection established
+    borrowed.connectMock();
+    borrowed.stop();
+    borrowed.stop(); // explicit second stop, then base destruction
+  }
+  assert(socketCloses==1 && !zeroCloses);
+  socketCloses=0;
+  assert(record(0,"BA1,5,1800000002,0")=="R8 STORED "+bat+" 5");
+  upload({{201,"STORED "+bat+" 5"}});
+  assert(!line::pending() && socketCloses==1 && !zeroCloses);
+  assert(record(0,"BA1,6,1800000003,0")=="R8 STORED "+bat+" 6");
+  assert(line::medium.savedTag.step==12);
+  wifiOk=false;
+  upload({});
+  assert(lastResult==-102 && line::pending()==1 && socketCloses==1);
+  tick+=30000;
+  wifiOk=true;
+  // Test a fresh receipt, or a lost receipt followed by an idempotent reply.
+  const bool retry=step=="tls-duplicate";
+  if (retry) {
+    upload({{201,""}});
+    assert(line::pending()==1 && !failures && !zeroCloses);
+    tick+=60000; // second consecutive failure for this station
+  }
+  upload({{retry ? 200 : 201,"STORED "+bat+" 6"}});
+  assert(socketCloses==(retry?3u:2u) && !zeroCloses);
+  assert(delivered==2 && !failures && line::online() && !line::pending());
+  assert(admin("rx line show 0").find("q=0 high=6 through=6 hold=0")!=string::npos);
+  assert(admin("rx fault")=="RX fault=clear log=none");
+}
 void outage(const string &step) {
   assert(ready && line::online() && line::pool.registered()==1 && !line::pending());
   if (step=="outage-reboot") {
@@ -503,6 +551,7 @@ int main(int argc,char **argv) {
   if (bootTest) checkClock(step);
   else if (step.find("chain-")==0) continuous(step);
   else if (step.find("outage-")==0) outage(step);
+  else if (step.find("tls-")==0) tlsCleanup(step);
   else if (step=="new") initialise();
   else if (step=="recover") recover();
   else if (step=="after-hold") afterHold();
@@ -649,6 +698,16 @@ class R8DeviceTest(unittest.TestCase):
             self.assertEqual((root / "nv-trial7").read_bytes(), original)
             if not paused:
                 self.check_outage(folder, root, boot)
+                for case in ("tls-new", "tls-duplicate"):
+                    with self.subTest(cleanup=case):
+                        where = shutil.copytree(root, folder / case)
+                        bodies = boot(case, where)
+                        expected = [5, 6] if case == "tls-new" else [5, 6, 6]
+                        self.assertEqual([row["sequence"] for row in bodies], expected)
+                        for body in bodies:
+                            bat_receiver.validate_activity(body)
+                        self.assertEqual(bodies[1], bodies[-1])
+                        self.assertEqual(boot("tls-reboot", where), [])
 
     def check_outage(self, folder, drained, boot):
         # Copy the real migration fixture after 1..3 were imported and 4 drained.

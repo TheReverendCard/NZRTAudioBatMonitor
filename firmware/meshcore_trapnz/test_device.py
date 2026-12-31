@@ -176,16 +176,34 @@ struct WiFiClient {
     assert(n==proof.size()); memcpy(out,proof.data(),n); return n;
   }
 };
+// Model the stop semantics of the pinned Arduino-ESP32 client. Its HTTP
+// owner stops the borrowed client and its base destructor stops it again.
+// Count invalid closes without touching the test runner's actual stdin.
+unsigned socketCloses=0, zeroCloses=0;
 struct WiFiClientSecure: WiFiClient {
+ protected:
+  struct Context { int socket=-1; } context;
+  Context *sslclient=&context;
+ public:
+  void connectMock() { sslclient->socket=48; }
+  virtual void stop() {
+    if (sslclient->socket==0) ++zeroCloses;
+    else if (sslclient->socket>=0) ++socketCloses;
+    sslclient->socket=0; // stop_ssl_socket clears the context
+  }
+  virtual ~WiFiClientSecure() { stop(); }
   void setCACert(const char* ca) { assert(ca==expectedCA); }
   void setHandshakeTimeout(int) {}
 };
 struct HTTPClient {
   WiFiClient stream;
+  WiFiClientSecure *borrowed=nullptr;
   bool event=false, content=false, auth=false;
   void setReuse(bool) {} void setConnectTimeout(int) {} void setTimeout(int) {}
   void setFollowRedirects(int x) { assert(x==HTTPC_DISABLE_FOLLOW_REDIRECTS); }
-  bool begin(WiFiClientSecure&,const string& url) {
+  bool begin(WiFiClientSecure& client,const string& url) {
+    borrowed=&client;
+    borrowed->connectMock();
     event=url=="https://192.168.1.11:8872/mesh-event";
     assert(event || url=="https://192.168.1.11:8872/mesh-check"); return true;
   }
@@ -208,7 +226,7 @@ struct HTTPClient {
   }
   int getSize() { return proof.size(); }
   WiFiClient* getStreamPtr() { return &stream; }
-  void end() {}
+  void end() { borrowed->stop(); }
 };
 
 #define time(arg) time_t(1800000000)

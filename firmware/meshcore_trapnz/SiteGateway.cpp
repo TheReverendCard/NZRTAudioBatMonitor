@@ -20,6 +20,10 @@
 #include <new>
 #ifdef ARDUINO_ARCH_ESP32
 #include <lwip/apps/sntp.h>
+#include <esp_arduino_version.h>
+#if ESP_ARDUINO_VERSION != ESP_ARDUINO_VERSION_VAL(2,0,17)
+#error Review the TLS socket cleanup guard when changing Arduino-ESP32
+#endif
 #endif
 #include "R8Types.h"
 #include "R8Radio.h"
@@ -273,8 +277,26 @@ int connectSite() {
   return 0;
 }
 
+#ifdef SITE_R8
+// Arduino-ESP32 2.0.17 (espressif/arduino-esp32#13284). HTTPClient can
+// stop its borrowed client before the client's own destructor calls stop().
+// stop_ssl_socket zeroes the context, making a later stop close VFS fd 0,
+// which may now belong to the queue. Keep the base class's invalid sentinel
+// after every virtual stop, including error paths. The base destructor then
+// sees -1. Do not change certificate checks or patch the installed framework.
+class SiteTlsClient final : public WiFiClientSecure {
+ public:
+  void stop() override {
+    WiFiClientSecure::stop();
+    sslclient->socket=-1;
+  }
+};
+#else
+using SiteTlsClient=WiFiClientSecure;
+#endif
+
 int request(bool probe, char *body, char *receipt, size_t &len, size_t capacity=72) {
-  WiFiClientSecure tls;
+  SiteTlsClient tls;
   tls.setCACert(probe ? change.ca : cfg.ca);
   tls.setHandshakeTimeout(10);
   HTTPClient http;
