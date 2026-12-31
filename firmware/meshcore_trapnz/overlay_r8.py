@@ -55,9 +55,9 @@ bool siteSensorAllowed(const uint8_t *key) {
 }
 void MyMesh::sensorMessage(mesh::Packet* packet,const uint8_t *key,const uint8_t *secret,
                            const uint8_t *data,size_t len) {
-  // Same direct-route check as the nRF TankMeter sender. No automatic flooding
-  // of application receipts. Storage and radio acknowledgements are distinct.
-  const bool direct=packet->getRouteType()==ROUTE_TYPE_DIRECT && packet->path_len==0;
+  // The upper path_len bits encode hash width even with zero hops remaining.
+  // A consumed path gives no reverse route. Receipts are always one-hop.
+  const bool direct=packet->getRouteType()==ROUTE_TYPE_DIRECT && packet->getPathHashCount()==0;
   uint8_t buf[96]={};
   if (!siteRecord(key,data,len,direct,(char*)buf+5,sizeof(buf)-5)) return;
   uint32_t ts=getRTCClock()->getCurrentTimeUnique();

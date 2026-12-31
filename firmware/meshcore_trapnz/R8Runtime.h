@@ -13,7 +13,10 @@ using namespace r8;
 #ifndef SITE_R8_FILE
 #define SITE_R8_FILE "/spiffs/site-line8.bin"
 #endif
+constexpr char DraftFile[]=SITE_R8_FILE ".part";
 struct Media {
+  bool staging=false;
+  const char *path() const { return staging ? DraftFile : SITE_R8_FILE; }
   FILE *f=nullptr;
   uint8_t marker=0;
   unsigned operations=0;
@@ -21,7 +24,7 @@ struct Media {
   void closeFile() { if (f) fclose(f); f=nullptr; }
   bool openExisting(unsigned length) {
     closeFile();
-    f=fopen(SITE_R8_FILE,"r+b");
+    f=fopen(path(),"r+b");
     return f && !fseek(f,0,SEEK_END) && ftell(f)==long(length) &&
            loadItem("line8redo",marker)==GOOD && marker<=1;
   }
@@ -42,14 +45,17 @@ struct Media {
     // Close before verification so verification crosses the file boundary.
     int rc=fclose(f); f=nullptr;
     if (rc) return false;
-    f=fopen(SITE_R8_FILE,"r+b");
+    f=fopen(path(),"r+b");
     return f!=nullptr;
   }
-  bool provision(unsigned length) {
+  bool room(unsigned length) const {
     const size_t total=SPIFFS.totalBytes(), used=SPIFFS.usedBytes();
-    if (used>total || total-used<length+total/4) return false;
+    return used<=total && total-used>=length+total/4;
+  }
+  bool provision(unsigned length) {
+    if (!staging || !room(length)) return false;
     // Exclusive create at the VFS layer, never truncate a prior file.
-    int fd=::open(SITE_R8_FILE,O_RDWR|O_CREAT|O_EXCL,0600);
+    int fd=::open(path(),O_RDWR|O_CREAT|O_EXCL,0600);
     if (fd<0) return false;
     uint8_t buf[512]; memset(buf,0xff,sizeof buf);
     unsigned count=0;
@@ -113,46 +119,131 @@ bool refresh(unsigned i) {
   if (st.paused && tanks[i]) tanks[i]->pending=false;
   return true;
 }
-bool restore() {
-  uint32_t tag=0;
-  ReadResult r=loadItem("line8",tag);
-  if (r==MISSING) {
-    // Never fall back to old replay counters if line storage is present.
-    struct stat info={};
-    if (!::stat(SITE_R8_FILE,&info) || errno!=ENOENT) return stopLine();
-    return true;
-  }
-  if (r!=GOOD || tag!=Pool::bytes || !medium.openExisting(Pool::bytes) || !pool.mount())
-    return stopLine();
-  uint8_t bitmap[(MaxStations+7)/8]={};
-  if (loadItem("line8held",bitmap)==BAD) return stopLine();
-  for (unsigned i=0;i<MaxStations;++i) held[i]=(bitmap[i/8]&(1u<<(i%8)))!=0;
-  ReadResult settings=loadItem("line8cfg",policy);
-  if (settings==BAD || !policy.valid()) return stopLine();
+// "line8" is one atomic NVS blob. Only a Published marker ever admits
+// messages. Bind pending work to the unchanged, drained r7 configuration.
+constexpr uint32_t Building=0x38424c44u, Sealed=0x38534541u, Published=Pool::bytes;
+struct Activation { uint32_t state, source; };
+Activation stage={};
+using Holds=uint8_t[(MaxStations+7)/8];
+int presence(const char *path) {
+  struct stat info={};
+  if (!::stat(path,&info)) return 1;
+  return errno==ENOENT ? 0 : -1;
+}
+bool pristine() {
+  Activation a={};
+  uint8_t redo=0;
+  Holds bitmap={};
+  Policy p={};
+  return loadItem("line8",a)==MISSING && loadItem("line8redo",redo)==MISSING &&
+         loadItem("line8held",bitmap)==MISSING && loadItem("line8cfg",p)==MISSING &&
+         presence(SITE_R8_FILE)==0 && presence(DraftFile)==0;
+}
+bool checkpoint(uint32_t state,uint32_t source) {
+  Activation a={state,source}, check={};
+  if (!saveItem("line8",a) || loadItem("line8",check)!=GOOD ||
+      check.state!=state || check.source!=source) return stopLine();
+  stage=a;
+  return true;
+}
+bool sourceRecord(TrialRecord &r,uint32_t &sum) {
+  if (cfg.count) return false; // No role for legacy permanent keys.
+  auto got=loadItem("trial7",r);
+  if (trialMode) {
+    if (got!=GOOD || r.mode!=trialMode || !validTrial(r) || !Pool::canImport(r.data) ||
+        !siteSensorAllowed(r.data.owner)) return false;
+  } else if (got!=MISSING) return false;
+  sum=linestore::crc(reinterpret_cast<const uint8_t*>(&r),sizeof r,
+                     linestore::crc(reinterpret_cast<const uint8_t*>(&cfg),sizeof cfg));
+  return true;
+}
+bool resumable(uint32_t sum) {
+  if (stage.source!=sum) return false;
+  const int draft=presence(DraftFile), live=presence(SITE_R8_FILE);
+  if (draft<0 || live<0) return false;
+  if (stage.state==Building) return !live;
+  return stage.state==Sealed && live+draft==1;
+}
+bool activate() {
   for (unsigned i=0;i<pool.registered();++i) if (!refresh(i)) return stopLine();
   active=true;
+  stage={};
   nextHealth=nextSample=nextBatch=millis();
   return true;
 }
-bool initialiseLine() {
-  // R7 does not record a role for permanent keys. Refuse ambiguous imports.
-  if (active || fault || cfg.count || failures || !ready) return false;
-  TrialRecord r={};
-  if (trialMode && (loadItem("trial7",r)!=GOOD || !validTrial(r) || r.data.count)) return false;
-  const uint32_t pending=0, tag=Pool::bytes;
-  if (!saveItem("line8",pending) || !medium.provision(tag)) return stopLine();
-  medium.opening=true;
-  bool created=pool.create();
-  medium.opening=false;
-  if (!created || !medium.openExisting(tag) || !pool.mount()) return stopLine();
-  if (trialMode) {
-    if (pool.enrol(r.data.owner,r.data.sensor,Role::acoustic,r.data)!=Result::ok ||
-        (trialMode==TrialPaused && pool.pause(0,true)!=Result::ok) || !refresh(0)) return stopLine();
+bool restore() {
+  Activation a={};
+  ReadResult r=loadItem("line8",a);
+  if (r==MISSING) return pristine() || stopLine();
+  if (r!=GOOD) return stopLine();
+  if (a.state!=Published) {
+    stage=a;
+    TrialRecord trial={};
+    uint32_t sum=0;
+    return (sourceRecord(trial,sum) && resumable(sum)) || stopLine();
   }
-  if (!saveItem("line8",tag)) return stopLine();
-  active=true;
-  nextHealth=nextSample=nextBatch=millis();
-  return true;
+  Holds bitmap={};
+  if (presence(DraftFile)!=0 || loadItem("line8held",bitmap)!=GOOD ||
+      !medium.openExisting(Pool::bytes) || !pool.mount()) return stopLine();
+  for (unsigned i=0;i<MaxStations;++i) held[i]=(bitmap[i/8]&(1u<<(i%8)))!=0;
+  ReadResult settings=loadItem("line8cfg",policy);
+  if (settings==BAD || !policy.valid()) return stopLine();
+  return activate();
+}
+bool verifyImport(const TrialRecord &r) {
+  Holds bitmap={};
+  if (loadItem("line8held",bitmap)!=GOOD) return false;
+  for (auto v:bitmap) if (v) return false;
+  // Never replay a redo log while deciding whether a sealed file is genuine.
+  if (!medium.openExisting(Pool::bytes) || medium.marker || !pool.mount()) return false;
+  return trialMode ? pool.exactImport(r.data,trialMode==TrialPaused) :
+                     (!pool.registered() && !pool.queued());
+}
+bool initialiseLine(bool retry) {
+  if (active || fault || failures || !ready || retry!=bool(stage.state)) return false;
+  TrialRecord r={};
+  uint32_t sum=0;
+  if (!sourceRecord(r,sum)) return false;
+  nvs_stats_t stats={};
+  if (nvs_get_stats(nullptr,&stats)!=ESP_OK || stats.free_entries<16) return false;
+  if (!retry) {
+    if (!pristine() || !medium.room(Pool::bytes)) return false;
+    if (!checkpoint(Building,sum)) return false;
+  } else {
+    Activation a={};
+    if (loadItem("line8",a)!=GOOD || a.state!=stage.state || a.source!=sum ||
+        !resumable(sum)) return stopLine();
+  }
+  if (stage.state==Building) {
+    // Only this unpublished scratch file can be replaced. A live file, an
+    // ambiguous path or a different r7 source always blocks the operation.
+    const int draft=presence(DraftFile);
+    if (presence(SITE_R8_FILE)!=0 || draft<0 ||
+        (draft && ::unlink(DraftFile)!=0)) return stopLine();
+    medium.staging=true;
+    medium.marker=0;
+    Holds clear={};
+    if (!saveItem("line8held",clear) || !medium.provision(Pool::bytes)) return stopLine();
+    medium.opening=true;
+    bool created=pool.create();
+    medium.opening=false;
+    if (!created || !medium.openExisting(Pool::bytes) || !pool.mount()) return stopLine();
+    if (trialMode && (pool.enrol(r.data.owner,r.data.sensor,Role::acoustic,r.data)!=Result::ok ||
+        (trialMode==TrialPaused && pool.pause(0,true)!=Result::ok))) return stopLine();
+    if (!verifyImport(r) || !checkpoint(Sealed,sum)) return stopLine();
+  }
+  if (stage.state!=Sealed || !resumable(sum)) return stopLine();
+  if (presence(DraftFile)==1) {
+    if (!medium.staging) {
+      medium.staging=true;
+      if (!verifyImport(r)) return stopLine();
+    }
+    medium.closeFile();
+    if (presence(SITE_R8_FILE)!=0 || ::rename(DraftFile,SITE_R8_FILE)) return stopLine();
+  }
+  medium.staging=false;
+  if (presence(DraftFile)!=0 || !verifyImport(r) || !checkpoint(Published,sum)) return stopLine();
+  return activate();
 }
 unsigned pending() {
   unsigned count=pool.queued();
@@ -178,15 +269,15 @@ void command(char *s,char *out,size_t n,bool usb) {
   const char *pre=usb?"SITE OK":"RX";
   snprintf(out,n,"%s line refused",usb?"SITE ERR":"RX error");
   if (!strcmp(s,"line")) {
-    snprintf(out,n,"%s line=%s stations=%u/%u events=%u/%u blocked=%u refused=%u",pre,
-      fault?"fault":active?"active":"legacy",pool.registered(),MaxStations,pool.queued(),
+    snprintf(out,n,"%s line=%s stations=%u/%u events=%u/%u blocked=%u refused=%u init=2",pre,
+      fault?"fault":active?"active":stage.state?"pending":"legacy",pool.registered(),MaxStations,pool.queued(),
       Events,blocked(),refused);
     return;
   }
   if (!ready || saved || fault || failures || uploading || provisioning || window.active ||
       change.phase!=ReceiverChange::IDLE) return;
-  if (!strcmp(s,"line init") && usb) {
-    if (initialiseLine()) snprintf(out,n,"SITE OK line active");
+  if (usb && (!strcmp(s,"line init") || !strcmp(s,"line retry-init"))) {
+    if (initialiseLine(!strcmp(s,"line retry-init"))) snprintf(out,n,"SITE OK line active");
     return;
   }
   if (!online()) return;

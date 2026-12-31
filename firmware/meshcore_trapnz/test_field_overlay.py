@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import prepare_field as overlay
+import overlay_r8
 
 
 MESH = Path("MyMesh.cpp")
@@ -92,22 +93,72 @@ class FieldOverlay(unittest.TestCase):
             self.assertNotIn("SPIFFS.begin(true)", setup)
             self.assertNotIn("store.save(", setup)
 
+    def test_r8_receipt_route(self):
+        # Stage the r8 extension on the generated admin/sensor dispatcher.
+        mesh, setup = generate()
+        mesh = """  return n;
+}
+
+void MyMesh::getPeerSharedSecret
+  int i = matching_peer_indexes[peer_idx];
+  int i = matching_peer_indexes[sender_idx];
+  if (i < 0 || i >= acl.getNumClients()) {
+""" + mesh
+        changes = {MESH: mesh.encode(), SETUP: setup.encode(), Path("SiteGateway.cpp"): b"",
+                   Path("MyMesh.h"): b"#include <Mesh.h>\n  int  matching_peer_indexes[MAX_CLIENTS];"}
+        overlay_r8.stage(changes, Path("."))
+        sensor = changes[MESH].decode().split("void MyMesh::sensorMessage(", 1)[1]
+        self.assertIn("siteRecord(key,data,len,direct,", sensor)
+        self.assertIn("sendDirect(response,packet->path,0,", sensor)
+        self.assertNotIn("sendFlood(", sensor)
+        guard = sensor[sensor.index("const bool direct="):sensor.index("uint8_t buf[")]
+        self.run_cpp(ROUTE_HARNESS.replace("// GUARD", guard))
+
     def test_dispatch(self):
         # Execute the generated C++ fragment with a fake stock CLI and peer.
+        mesh, _ = generate()
+        fragment = mesh[mesh.index("      if (is_retry)"):mesh.index("      int text_len")]
+        self.run_cpp(HARNESS.replace("// DISPATCH", fragment))
+
+    def run_cpp(self, code):
         compiler = shutil.which("c++") or shutil.which("cl.exe")
         if not compiler:
             self.skipTest("host C++ compiler unavailable")
-        mesh, _ = generate()
-        fragment = mesh[mesh.index("      if (is_retry)"):mesh.index("      int text_len")]
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "test.cpp"
-            source.write_text(HARNESS.replace("// DISPATCH", fragment), encoding="ascii")
+            source.write_text(code, encoding="ascii")
             if Path(compiler).name.lower() == "cl.exe":
                 build = [compiler, "/nologo", "/EHsc", "test.cpp"]
             else:
                 build = [compiler, "-std=c++11", "-Wall", "-Werror", "test.cpp", "-o", "test.exe"]
             subprocess.run(build, cwd=tmp, check=True)
             subprocess.run([str(Path(tmp) / "test.exe")], cwd=tmp, check=True)
+
+
+ROUTE_HARNESS = r'''
+#include <cassert>
+enum { ROUTE_TYPE_FLOOD=1, ROUTE_TYPE_DIRECT=2 };
+struct Packet {
+  int route, path_len;
+  int getRouteType() const { return route; }
+  int getPathHashCount() const { return path_len & 63; }  // v1.19.0 Packet.h
+};
+bool eligible(const Packet* packet) {
+  // GUARD
+  return direct;
+}
+int main() {
+  for (int width=1; width<=3; ++width) {
+    Packet p={ROUTE_TYPE_DIRECT, (width-1)<<6};
+    assert(eligible(&p));
+    ++p.path_len;
+    assert(!eligible(&p));
+    --p.path_len;
+    p.route=ROUTE_TYPE_FLOOD;
+    assert(!eligible(&p));
+  }
+}
+'''
 
 
 HARNESS = r'''

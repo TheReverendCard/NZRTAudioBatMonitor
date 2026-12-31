@@ -252,6 +252,25 @@ public:
     ready=true;
     return true;
   }
+  // Validate the complete import before creating media and again on readback.
+  // A matching high-water mark alone does not prove that holes were preserved.
+private:
+  static bool trialImage(Byte *s,const trapbridge::Journal &j,bool paused) {
+    if (!keyOk(j.owner) || !trapbridge::sensorId(j.sensor)) return false;
+    memset(s,0,S); memcpy(s,j.owner,32); strcpy(name(s),j.sensor);
+    put(s+92,Nil); s[94]=Byte(Role::acoustic); s[95]=paused;
+    return seed(s,j);
+  }
+public:
+  static bool canImport(const trapbridge::Journal &j) {
+    Byte s[S];
+    return trialImage(s,j,false);
+  }
+  bool exactImport(const trapbridge::Journal &j,bool paused) {
+    Byte expected[S], actual[S];
+    return ready && bound==1 && !used && trialImage(expected,j,paused) &&
+           load(station(0),actual,S) && !memcmp(expected,actual,S-4);
+  }
   Result describe(unsigned i,Station &out) {
     if (!ready) return Result::io;
     if (i>=bound) return Result::unknown;

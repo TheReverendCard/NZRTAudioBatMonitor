@@ -18,6 +18,9 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <new>
+#ifdef ARDUINO_ARCH_ESP32
+#include <lwip/apps/sntp.h>
+#endif
 #include "R8Types.h"
 #include "R8Radio.h"
 static_assert(SitePeers==r8::MaxStations,"radio registry mismatch");
@@ -224,6 +227,27 @@ bool install(unsigned i, const Journal &next) {
 
 // Only the worker touches Wi-Fi during delivery or a challenge. No queue lock
 // spans network I/O. The candidate is frozen throughout the PROBE phase.
+bool needsClock() {
+  const time_t utc=time(nullptr);
+#ifdef SITE_R8
+  return utc<1796083200 || utc>=2145916800;
+#else
+  return utc<1796083200;
+#endif
+}
+#ifdef SITE_R8
+// The first network job after a cold boot normally sets the clock. On a
+// quiet gateway allow one time-only attempt, never a periodic Wi-Fi loop.
+bool bootClockPending=false, clockOnly=false;
+uint32_t bootClockDue=0;
+void pollBootClock() {
+  if (!bootClockPending || uploading || line::fault || int32_t(millis()-bootClockDue)<0) return;
+  bootClockPending=false;
+  if (!needsClock()) return;
+  clockOnly=uploading=true;
+  xTaskNotifyGive(worker);
+}
+#endif
 int connectSite() {
   WiFi.persistent(false);
   if (!WiFi.mode(WIFI_STA)) return -101;
@@ -233,16 +257,18 @@ int connectSite() {
   while (WiFi.status()!=WL_CONNECTED && millis()-start<12000) delay(100);
   if (WiFi.status()!=WL_CONNECTED) return -102;
   // Upstream's cold boot fallback is March 2026. Catch that as well as epoch.
-  const time_t floorTime=1796083200; // 2026-12-01 UTC
-  if (time(nullptr)<floorTime) {
+  if (needsClock()) {
 #ifdef SITE_R8
     if (line::active && *line::policy.ntp) configTime(0,0,line::policy.ntp,"pool.ntp.org");
     else
 #endif
     configTime(0,0,"pool.ntp.org","time.cloudflare.com");
     start=millis();
-    while (time(nullptr)<floorTime && millis()-start<9000) delay(100);
-    if (time(nullptr)<floorTime) return -103;
+    while (needsClock() && millis()-start<9000) delay(100);
+#if defined(SITE_R8) && defined(ARDUINO_ARCH_ESP32)
+    sntp_stop();
+#endif
+    if (needsClock()) return -103;
   }
   return 0;
 }
@@ -319,6 +345,19 @@ int proveReceiver(char *hash, char *confirmation) {
 #endif
 void runUpload() {
 #ifdef SITE_R8
+  // All real jobs call connectSite(), including checks and shared batches.
+  // Retries for real work remain governed by the normal backoff.
+  {
+    Guard lock;
+    bootClockPending=false;
+  }
+  if (clockOnly) {
+    connectSite();
+    WiFi.mode(WIFI_OFF);
+    Guard lock;
+    clockOnly=uploading=false;
+    return;
+  }
   if (line::active && change.phase!=ReceiverChange::PROBE) { line::runBatch(); return; }
 #endif
   Event event={};
@@ -398,11 +437,20 @@ void clearDraft() {
 void trapGatewayBegin() {
   mutex=xSemaphoreCreateMutex();
   if (!mutex || nvs_open("d501",NVS_READWRITE,&storeHandle)!=ESP_OK) return;
+  ReadResult result=loadItem("cfg",cfg);
+#ifdef SITE_R8
+  // Never provision a blank gateway or rotate keys over a live/partial store.
+  if (!line::pristine() && (result!=GOOD || loadItem("ap",otaKey)!=GOOD ||
+      loadItem("upload",uploadKey)!=GOOD)) {
+    otaKey[0]=uploadKey[0]=0;
+    line::stopLine();
+    return;
+  }
+#endif
   if (!prepareKey("ap",otaKey) || !prepareKey("upload",uploadKey) || !strcmp(otaKey,uploadKey)) {
     otaKey[0]=uploadKey[0]=0;
     Serial.println("D5-01-r7 OTA keys unavailable");
   }
-  ReadResult result=loadItem("cfg",cfg);
   if (result==MISSING) {
     TrialRecord orphan={};
     if (loadItem("trial7",orphan)!=MISSING) return;
@@ -421,6 +469,10 @@ void trapGatewayBegin() {
   if (!line::restore()) return;
 #endif
   if (xTaskCreate(uploader,"site-tls",16384,nullptr,1,&worker)!=pdPASS) return;
+#ifdef SITE_R8
+  bootClockPending=!line::stage.state && needsClock();
+  bootClockDue=millis()+30000u;
+#endif
   ready=writable=true;
   trapGatewayStatus();
 }
@@ -428,7 +480,7 @@ void trapGatewayBegin() {
 #ifdef SITE_R8
 
 // Site-only peers never enter the upstream login or command handler.
-bool siteLineActive() { return line::active || line::fault; }
+bool siteLineActive() { return line::active || line::fault || line::stage.state; }
 int siteCandidates(uint8_t hash,int *out,int base) {
   if (!mutex || !line::online()) return 0;
   Guard lock;
@@ -502,6 +554,9 @@ void trapGatewayReceive(const uint8_t *peer, const char *text) {
   if (!ready) return;
   Event event={};
   Guard lock;
+#ifdef SITE_R8
+  if (siteLineActive()) return;
+#endif
   const int i=lookup(peers,laneCount(),peer);
   if (i<0 || !parseField(text,event) || event.kind==BAIT) { ++rejected; return; }
   Journal next=journal[i];
@@ -528,6 +583,9 @@ void sitePoll() {
   if (!ready || provisioning || saved) return;
   Guard lock;
   if (uploading || window.active) return;
+#ifdef SITE_R8
+  if (line::fault || line::stage.state) return;
+#endif
   if (change.expired(millis())) change.clear();
   if (change.phase==ReceiverChange::PROBE) {
     uploading=true;
@@ -536,7 +594,7 @@ void sitePoll() {
   }
   if (change.phase!=ReceiverChange::IDLE) return;
 #ifdef SITE_R8
-  if (line::active) { line::poll(); return; }
+  if (line::active) { line::poll(); pollBootClock(); return; }
 #endif
   const unsigned lanes=laneCount();
   for (unsigned offset=0;offset<lanes;++offset) {
@@ -550,6 +608,9 @@ void sitePoll() {
       return;
     }
   }
+#ifdef SITE_R8
+  pollBootClock();
+#endif
 }
 
 const char *siteOtaPassword() { return otaKey[0] ? otaKey : nullptr; }
@@ -564,7 +625,7 @@ bool siteStartOta() {
   Guard lock;
   if (window.active || uploading || provisioning || saved || change.phase!=ReceiverChange::IDLE) return false;
 #ifdef SITE_R8
-  if (line::fault || failures || (line::active && line::pending())) return false;
+  if (!ready || line::fault || line::stage.state || failures || (line::active && line::pending())) return false;
   for (unsigned i=0;i<laneCount();++i) if (journal[i].count) return false;
 #endif
   window.active=true;
@@ -651,6 +712,10 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
 #ifdef SITE_R8
   if (line::active) queued=line::pending();
   if (line::fault) { snprintf(reply,n,"RX storage fault"); return; }
+  if (line::stage.state && strcmp(s,"line") && strcmp(s,"resources")) {
+    snprintf(reply,n,"RX line=pending, USB recovery required");
+    return;
+  }
 #endif
   if (change.phase!=ReceiverChange::IDLE && !change.owned(admin)) {
     snprintf(reply,n,"RX busy with another admin");

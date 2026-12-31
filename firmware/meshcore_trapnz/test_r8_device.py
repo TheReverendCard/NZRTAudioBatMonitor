@@ -23,7 +23,23 @@ def harness():
     source = HARNESS[:HARNESS.index("enum { TXT_TYPE_PLAIN")]
     for original, replacement in (
         ("uint32_t millis() { return 1000; }", "uint32_t tick=1000; uint32_t millis() { return tick; }"),
-        ("void delay(int) { assert(false); }", "void delay(int ms) { assert(ms==1); }"),
+        ("void delay(int) { assert(false); }",
+         "void delay(int ms) { if (ms==100) tick+=100; else assert(ms==1); }"),
+        ("#define time(arg) time_t(1800000000)", "#define time(arg) time_t(simUtc)"),
+        ("void configTime(int,int,const char*,const char*) { assert(false); }",
+         """void configTime(int,int,const char*,const char*) {
+  ++syncCalls;
+  if (syncOk) simUtc=1800000000;
+}"""),
+        ("bool mode(int) { return true; }", "bool mode(int m) { wifiOn=m!=WIFI_OFF; return true; }"),
+        ("int status() { return WL_CONNECTED; }", "int status() { return wifiOk?WL_CONNECTED:-1; }"),
+        ("size_t usedBytes() {return 250000;}", "size_t usedBytes() {return lowSpace ? 999999 : 250000;}"),
+        ("nv[key]=string((const char*)data,len); return ESP_OK;", """
+  const bool tag=!strcmp(key,"line8");
+  if (tag && ++tagBoundary==cut) powerCut();
+  nv[key]=string((const char*)data,len);
+  if (tag && ++tagBoundary==cut) powerCut();
+  return ESP_OK;"""),
         ("int posts=0;", "int posts=0; std::deque<std::pair<int,string>> responses;"),
         ("++posts; return 201;", """++posts; assert(!responses.empty());
       int status=responses.front().first; proof=responses.front().second;
@@ -36,24 +52,50 @@ def harness():
 
 
 PRELUDE = r"""
+#include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <iterator>
 #include <utility>
 #define SITE_R8 1
 #define SITE_R8_FILE "temporary-line8.bin"
+// The line8 marker transitions from absent to Building, Sealed and Published.
+enum Cut { NO_CUT, BEFORE_PENDING, AFTER_PENDING, BEFORE_SEALED, AFTER_SEALED,
+           BEFORE_ACTIVE, AFTER_ACTIVE };
+Cut cut=NO_CUT;
+unsigned tagBoundary=0;
+bool lowSpace=false, denyTrial=false;
+bool syncOk=true, wifiOk=true, wifiOn=false;
+unsigned syncCalls=0;
+long simUtc=1800000000;
+[[noreturn]] void powerCut();
 """
 
 
 SCENARIO = r"""
 unsigned siteBatteryMv() { return 3890; }
-bool siteSensorAllowed(const uint8_t *key) { return key[0]!=0xee; }
+bool siteSensorAllowed(const uint8_t *key) { return key[0]!=0xee && !(denyTrial && key[0]==0xaa); }
 
 const string bat="bench-bat01";
 const string akey(64,'a'), bkey="aa"+string(62,'b'), tkey(64,'c');
 const string detection="BA1,2,1800000000,3805", sprung="TN1,1,1800000000,X,X,3800,0";
 const string sample="TM1,B0010001,1,1056,1500,ok";
-const string keys[]={"cfg","ap","upload","trial7","line8","line8redo","line8cfg"};
+const string keys[]={"cfg","ap","upload","trial7","line8","line8redo","line8cfg","line8held"};
+
+void saveNv() {
+  for (const auto &k:keys) if (nv.count(k)) {
+    std::ofstream f("nv-"+k,std::ios::binary);
+    f.write(nv[k].data(),nv[k].size());
+    f.close();
+    assert(f.good());
+  }
+}
+[[noreturn]] void powerCut() {
+  // NVS is persistent at the simulated write boundary.  Let the OS close
+  // the media descriptor without flushing any remaining userspace buffers.
+  saveNv();
+  std::_Exit(77);
+}
 
 string usb(string s) {
   char reply[180]={};
@@ -139,6 +181,10 @@ void recover() {
   assert(record(1,sprung,false).empty() && line::pending()==3);
   upload({{409,""}});  // A cooling down, B held for review
   assert(line::blocked()==1 && line::pending()==3);
+}
+void afterHold() {
+  assert(ready && line::online() && line::blocked()==1 && line::pending()==3);
+  assert(admin("rx line show 1").find("hold=1")!=string::npos);
   tick+=30000;
   upload({{200,"STORED "+bat+" 2"},{201,"STORED "+bat+" 3"}});
   assert(line::pending()==1 && line::blocked()==1);
@@ -159,6 +205,92 @@ void recover() {
   upload({{201,"STORED r1 1800000000"}});
   assert(lastResult==201 && !line::pending());
 }
+void migrate(const string &step) {
+  const auto before=nv;
+  if (step=="orphan") {
+    assert(!ready && !writable && !siteStartOta());
+    assert(usb("site begin").find("SITE ERR")==0);
+    assert(usb("site line init").find("SITE ERR")==0);
+    assert(usb("site line retry-init").find("SITE ERR")==0);
+    assert(nv==before);
+    return;
+  }
+  if (step=="pending") {
+    assert(usb("site line").find("line=pending")!=string::npos);
+    assert(admin("rx status").find("line=pending")!=string::npos);
+    assert(!line::online() && !siteStartOta());
+    assert(usb("site trial off "+bat).find("SITE ERR")==0);
+    assert(admin("rx trial off "+bat).find("trial=paused")==string::npos);
+    assert(usb("site line init").find("SITE ERR")==0);
+    assert(admin("rx line retry-init").find("line active")==string::npos);
+    trapGatewayReceive(peers[0].key,detection.c_str());
+    assert(nv==before && !journal[0].count);
+    assert(usb("site line retry-init")=="SITE OK line active");
+  } else if (step=="imported") {
+    assert(ready && line::online() && line::pool.registered()==1 && !line::pending());
+    assert(usb("site line retry-init").find("SITE ERR")==0);
+    assert(admin("rx line show 0").find("high=3 through=1")!=string::npos);
+    assert(record(0,"BA1,3,1800000000,3805").empty());
+    assert(record(0,detection)=="R8 STORED "+bat+" 2");
+    assert(admin("rx line show 0").find("high=3 through=3")!=string::npos);
+  } else {
+    assert(ready && !siteLineActive());
+    if (step=="gap") {
+      trapGatewayReceive(peers[0].key,"BA1,3,1800000000,3805");
+      upload({{201,"STORED "+bat+" 3"}});
+      assert(!journal[0].count && journal[0].high==3 && journal[0].seen==5);
+      return;
+    }
+    lowSpace=step=="no-space";
+    denyTrial=step=="acl";
+    if (lowSpace || denyTrial) {
+      assert(usb("site line init").find("SITE ERR")==0);
+      assert(!siteLineActive() && nv==before);
+      return;
+    }
+    if (step=="before-pending") cut=BEFORE_PENDING;
+    else if (step=="after-pending") cut=AFTER_PENDING;
+    else if (step=="before-sealed") cut=BEFORE_SEALED;
+    else if (step=="after-sealed") cut=AFTER_SEALED;
+    else if (step=="before-active") cut=BEFORE_ACTIVE;
+    else if (step=="after-active") cut=AFTER_ACTIVE;
+    else assert(step=="legacy");
+    assert(usb("site line init")=="SITE OK line active");
+  }
+  assert(line::online() && nv.at("trial7")==before.at("trial7") && nv.at("cfg")==before.at("cfg"));
+}
+void checkClock(const string &step) {
+  const auto before=nv;
+  assert(ready && !journal[0].count && (!siteLineActive() || (line::online() && !line::pending())));
+  tick+=29999;
+  sitePoll();
+  assert(!notified && !uploading);
+  tick++;
+  if (step=="clock-data") {
+    trapGatewayReceive(peers[0].key,"BA1,4,1800000000,3805");
+    upload({{201,"STORED "+bat+" 4"}});
+    assert(!journal[0].count && journal[0].high==4 && syncCalls==1 && posts==1);
+  } else {
+    wifiOk=step!="clock-offline";
+    syncOk=step!="clock-timeout";
+    provisioning=true; stagedAt=tick;
+    sitePoll();
+    assert(!notified && !uploading);
+    provisioning=false;
+    const auto start=tick;
+    sitePoll();
+    if (step=="clock-valid") assert(!uploading && !notified && !syncCalls);
+    else {
+      assert(uploading && notified && !siteStartOta());
+      runUpload();
+      assert(syncCalls==unsigned(wifiOk) && needsClock()==(!wifiOk || !syncOk));
+      assert(tick-start==(!wifiOk ? 12000u : !syncOk ? 9000u : 0u));
+    }
+    assert(nv==before && !posts && !lastCheck && !lastResult);
+  }
+  notified=false; tick+=120000; sitePoll();
+  assert(!uploading && !notified && !wifiOn && !journal[0].count);
+}
 int main(int argc,char **argv) {
   assert(argc==2);
   const string step=argv[1];
@@ -176,27 +308,27 @@ int main(int argc,char **argv) {
       if (f) nv[k]=string(std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>());
     }
   }
+  const bool bootTest=step.find("clock-")==0;
+  if (bootTest && step!="clock-valid") simUtc=step=="clock-future"?2145916800:1772323200;
   trapGatewayBegin();
   expectedCA=cfg.ca;
   expectedBearer=string("Bearer ")+cfg.token;
-  if (step=="new") initialise();
+  if (bootTest) checkClock(step);
+  else if (step=="new") initialise();
   else if (step=="recover") recover();
+  else if (step=="after-hold") afterHold();
   else if (step=="drained") {
     assert(ready && line::online() && !line::pending());
     assert(admin("rx line health").find("health=r1 interval=3600")!=string::npos);
     assert(admin("rx line show 0").find("through=3")!=string::npos);
     assert(siteStartOta());
     assert(record(0,"BA1,4,1800000000,0").empty() && !line::pending());
-  } else {
-    assert(step=="damaged" && !ready && line::fault && !siteStartOta());
+  } else if (step=="damaged") {
+    assert(!ready && line::fault && !siteStartOta());
     assert(usb("site line init").find("SITE ERR")==0);
-  }
+  } else migrate(step);
   line::medium.closeFile();
-  for (const auto &k:keys) if (nv.count(k)) {
-    std::ofstream f("nv-"+k,std::ios::binary);
-    f.write(nv[k].data(),nv[k].size());
-    assert(f.good());
-  }
+  saveNv();
 }
 """
 
@@ -219,15 +351,17 @@ class R8DeviceTest(unittest.TestCase):
             self.exercise(folder, exe)
 
     def exercise(self, folder, exe):
-        def boot(step):
-            result = subprocess.run([str(exe), step], cwd=folder, stdout=subprocess.PIPE,
-                                    text=True, check=True, timeout=60)
+        def boot(step, cwd=folder, expected=0):
+            result = subprocess.run([str(exe), step], cwd=cwd, stdout=subprocess.PIPE,
+                                    text=True, timeout=60)
+            self.assertEqual(result.returncode, expected, step)
             return [json.loads(line) for line in result.stdout.splitlines()]
 
         first, = boot("new")
         bat_receiver.validate_activity(first)
         self.assertEqual(first["sequence"], 1)
-        a, rejected, retry, b, accepted, tank, health = boot("recover")
+        a, rejected = boot("recover")
+        retry, b, accepted, tank, health = boot("after-hold")
         self.assertEqual(a, retry)
         self.assertEqual(rejected, accepted)
         for data in (a, b):
@@ -242,7 +376,55 @@ class R8DeviceTest(unittest.TestCase):
                          ("GatewayHealth", 3890, 0))
         self.assertEqual(boot("drained"), [])
         media = folder / "temporary-line8.bin"
+        self.check_migration(folder, boot)
+        for absent in ("nv-cfg", "nv-line8held", "nv-line8", "nv-line8redo", "all-nvs"):
+            with self.subTest(absent=absent):
+                orphan = folder / absent.replace("nv-", "missing-")
+                orphan.mkdir()
+                shutil.copy(media, orphan)
+                if absent != "all-nvs":
+                    for blob in folder.glob("nv-*"):
+                        if blob.name != absent:
+                            shutil.copy(blob, orphan)
+                original = {p.name: p.read_bytes() for p in orphan.iterdir()}
+                self.assertEqual(boot("orphan", orphan), [])
+                self.assertEqual({p.name: p.read_bytes() for p in orphan.iterdir()}, original)
         damaged = media.read_bytes()[:-1]
         media.write_bytes(damaged)
         self.assertEqual(boot("damaged"), [])
         self.assertEqual(media.read_bytes(), damaged)
+
+    def check_migration(self, folder, boot):
+        # Recover the untouched r7 blobs.  Deliver 3 before 2 so a migration
+        # that copies only the high counter will fail the delayed event check.
+        legacy = folder / "legacy"
+        legacy.mkdir()
+        for name in ("cfg", "ap", "upload", "trial7"):
+            shutil.copy(folder / ("nv-" + name), legacy)
+        third, = boot("gap", legacy)
+        self.assertEqual(third["sequence"], 3)
+        original = {p.name: p.read_bytes() for p in legacy.iterdir()}
+        for clock in ("valid", "sync", "future", "offline", "timeout", "data"):
+            with self.subTest(clock=clock):
+                where = shutil.copytree(legacy, folder / ("clock-" + clock))
+                records = boot("clock-" + clock, where)
+                self.assertEqual([r["sequence"] for r in records], [4] if clock == "data" else [])
+        for reason in ("no-space", "acl"):
+            with self.subTest(refusal=reason):
+                self.assertEqual(boot(reason, legacy), [])
+                self.assertEqual({p.name: p.read_bytes() for p in legacy.iterdir()}, original)
+        for phase, resume in (("before-pending", "legacy"), ("after-pending", "pending"),
+                              ("before-sealed", "pending"), ("after-sealed", "pending"),
+                              ("before-active", "pending"), ("after-active", None)):
+            with self.subTest(cut=phase):
+                trial = shutil.copytree(legacy, folder / phase)
+                self.assertEqual(boot(phase, trial, expected=77), [])
+                if resume:
+                    self.assertEqual(boot(resume, trial), [])
+                if phase == "after-active":
+                    for clock in ("sync", "valid", "timeout", "offline"):
+                        with self.subTest(shared_clock=clock):
+                            self.assertEqual(boot("clock-" + clock, trial), [])
+                self.assertEqual(boot("imported", trial), [])
+                for name, blob in original.items():
+                    self.assertEqual((trial / name).read_bytes(), blob)
