@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: GPL-3.0-only
+blueprint:
+  name: MeshCore R1 gateway and receiver watch
+  description: >-
+    Select the Gateway contact sensor created by the experimental receiver.
+    The default action creates an in-app notification. To receive a phone alert
+    choose your own notification action instead. Use {{ gateway_message }} as
+    its message. A monitoring outage is distinct from a missed radio check-in.
+  domain: automation
+  input:
+    contact:
+      name: Gateway contact
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: mqtt
+    alarm:
+      name: Action when a condition changes
+      selector:
+        action: {}
+      default:
+        - action: persistent_notification.create
+          data:
+            title: MeshCore gateway
+            message: "{{ gateway_message }}"
+
+mode: queued
+max: 12
+triggers:
+  - trigger: state
+    entity_id: !input contact
+    to: "missing"
+    id: missed
+  - trigger: state
+    entity_id: !input contact
+    to: "extended_outage"
+    id: escalation
+  - trigger: state
+    entity_id: !input contact
+    from:
+      - "missing"
+      - "extended_outage"
+    to: "online"
+    id: recovered
+  - trigger: state
+    entity_id: !input contact
+    to: "unavailable"
+    for:
+      minutes: 2
+    id: monitor
+  - trigger: state
+    entity_id: !input contact
+    attribute: power
+    to:
+      - "low"
+      - "critical"
+    id: power
+  - trigger: state
+    entity_id: !input contact
+    attribute: power
+    from:
+      - "low"
+      - "critical"
+    to: "normal"
+    id: restored
+  - trigger: state
+    entity_id: !input contact
+    attribute: pressure
+    to:
+      - "warning"
+      - "critical"
+    id: queue
+  - trigger: state
+    entity_id: !input contact
+    attribute: pressure
+    from:
+      - "warning"
+      - "critical"
+    to: "ok"
+    id: reduced
+  - trigger: state
+    entity_id: !input contact
+    attribute: blocked
+    id: held
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.id != 'held' or
+         (trigger.to_state is not none and
+          (trigger.to_state.attributes.get('blocked', 0) | int(0)) > 0) }}
+actions:
+  - variables:
+      gateway_message: >-
+        {% set a = trigger.to_state.attributes %}
+        {{ trigger.to_state.name }}.
+        {% if trigger.id == 'missed' %}Two scheduled check-ins missed plus grace. Cause unknown.
+        {% elif trigger.id == 'escalation' %}Extended gateway outage.
+        {% elif trigger.id == 'recovered' %}Fresh gateway contact restored. Check pending deliveries separately.
+        {% elif trigger.id == 'monitor' %}Monitoring unavailable. Check the receiver and MQTT before diagnosing R1.
+        {% elif trigger.id == 'power' %}Battery {{ a.get('power') }} at {{ a.get('battery_mv') }} mV.
+        {% elif trigger.id == 'restored' %}Battery back in normal range.
+        {% elif trigger.id == 'queue' %}Queue at {{ a.get('queue_pct') }} percent.
+        {% elif trigger.id == 'reduced' %}Queue below the warning threshold.
+        {% elif trigger.id == 'held' %}Stations awaiting delivery review {{ a.get('blocked') }}.
+        {% endif %}
+        {% if trigger.id != 'monitor' and a.get('queued') is not none %}
+          Pending at last contact {{ a.get('queued') }}.
+        {% endif %}
+  - sequence: !input alarm
