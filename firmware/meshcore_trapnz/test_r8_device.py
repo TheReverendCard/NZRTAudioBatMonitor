@@ -35,9 +35,11 @@ def harness():
         ("int status() { return WL_CONNECTED; }", "int status() { return wifiOk?WL_CONNECTED:-1; }"),
         ("size_t usedBytes() {return 250000;}", "size_t usedBytes() {return lowSpace ? 999999 : 250000;}"),
         ("nv[key]=string((const char*)data,len); return ESP_OK;", """
+  if (failRedo && !strcmp(key,"line8redo")) { failRedo=false; return -1; }
   const bool tag=!strcmp(key,"line8");
   if (tag && ++tagBoundary==cut) powerCut();
   nv[key]=string((const char*)data,len);
+  if (failAfterRedo && !strcmp(key,"line8redo")) { failAfterRedo=false; return -1; }
   if (tag && ++tagBoundary==cut) powerCut();
   if (cut==AFTER_REDO && !strcmp(key,"line8redo")) powerCut();
   return ESP_OK;"""),
@@ -66,6 +68,7 @@ enum Cut { NO_CUT, BEFORE_PENDING, AFTER_PENDING, BEFORE_SEALED, AFTER_SEALED,
 Cut cut=NO_CUT;
 unsigned tagBoundary=0;
 bool lowSpace=false, denyTrial=false;
+bool failRedo=false, failAfterRedo=false;
 bool syncOk=true, wifiOk=true, wifiOn=false;
 unsigned syncCalls=0;
 long simUtc=1800000000;
@@ -81,7 +84,7 @@ const string bat="bench-bat01";
 const string akey(64,'a'), bkey="aa"+string(62,'b'), tkey(64,'c');
 const string detection="BA1,2,1800000000,3805", sprung="TN1,1,1800000000,X,X,3800,0";
 const string sample="TM1,B0010001,1,1056,1500,ok";
-const string keys[]={"cfg","ap","upload","trial7","line8","line8redo","line8cfg","line8held"};
+const string keys[]={"cfg","ap","upload","trial7","line8","line8redo","line8cfg","line8held","line9err"};
 
 void saveNv() {
   for (const auto &k:keys) if (nv.count(k)) {
@@ -313,6 +316,136 @@ void continuous(const string &step) {
     assert(line::pending()==1 && !siteStartOta());
   }
 }
+void checkReadFault() {
+  for (const string &reply : {admin("rx fault"),usb("site fault")}) {
+    for (const char *field : {"op=read","seq=5","http=201","step=8"})
+      assert(reply.find(field)!=string::npos);
+  }
+}
+string poolImage() {
+  std::ifstream file(SITE_R8_FILE,std::ios::binary);
+  assert(file.good());
+  return string(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>());
+}
+void flipStationByte() {
+  // First byte after the LNS2 header, publication byte and redo.
+  std::fstream file(SITE_R8_FILE,std::ios::in|std::ios::out|std::ios::binary);
+  file.seekg(230);
+  int b=file.get();
+  assert(b!=EOF);
+  file.seekp(230);
+  file.put(char(b^1));
+  file.close();
+  assert(file.good());
+}
+void outage(const string &step) {
+  assert(ready && line::online() && line::pool.registered()==1 && !line::pending());
+  if (step=="outage-reboot") {
+    checkReadFault();
+    assert(admin("rx line show 0").find("q=0 high=5 through=5 hold=0")!=string::npos);
+    tick+=120000;
+    sitePoll();
+    assert(!uploading && !notified && !posts && !delivered);
+    return;
+  }
+  assert(admin("rx line show 0").find("q=0 high=4 through=4 hold=0")!=string::npos);
+  assert(record(0,"BA1,5,1800000002,0")=="R8 STORED "+bat+" 5");
+  const auto marker=nv.at("line8redo");
+  assert(marker.size()==16 && uint8_t(marker[8])==8);
+  const string accepted="STORED "+bat+" 5";
+  wifiOk=false;
+  upload({});
+  assert(!line::fault && lastResult==-102 && line::pending()==1 && !posts);
+  tick+=30000;
+  notified=false;
+  sitePoll();
+  assert(uploading && notified);
+  // A failed connection has no receipt. Even a missing stream must not
+  // trip a read during this callback. This fixture stops before another poll.
+  if (step=="outage-timeout") line::medium.closeFile();
+  runUpload();
+  assert(!uploading && !line::fault && lastResult==-102 && line::pending()==1 && !posts);
+  if (step=="outage-timeout") return;
+  assert(admin("rx line show 0").find("q=1 high=5 through=5 hold=0")!=string::npos);
+  tick+=60000;
+  wifiOk=true;
+  notified=false;
+  sitePoll();
+  assert(uploading && notified);
+  // Deliberately lose the stream after selecting the job, so the HTTP
+  // request still uses the real queued payload. No outage on the host LAN.
+  const bool nvsFault=step=="outage-nvs";
+  const bool wrong=step=="outage-wrong";
+  if (step=="outage-odd") failAfterRedo=true;
+  else if (nvsFault) failRedo=true;
+  else line::medium.closeFile();
+  responses={{201,wrong ? "STORED "+bat+" 4" : accepted}};
+  runUpload();
+  assert(!uploading && !failRedo && posts==1 && responses.empty() && !delivered);
+  if (step=="outage-odd") {
+    // A write reported an error after the NVS publication actually took.
+    // Live recovery must not run the cold-boot redo path or send again.
+    assert(!failAfterRedo && line::fault && line::pending()==1);
+    const auto odd=nv.at("line8redo"), image=poolImage();
+    assert(uint8_t(odd[8])==9);
+    notified=false;
+    for (int i=0;i<3;++i) { tick+=900000; sitePoll(); }
+    assert(!uploading && !notified && line::fault && !line::online());
+    assert(!siteStartOta() && poolImage()==image && nv.at("line8redo")==odd);
+    return;
+  }
+  assert(lastResult==-105 && line::pending()==1 && nv.at("line8redo")==marker);
+  if (wrong) {
+    assert(!line::fault && !failures);
+    return;
+  }
+  assert(line::fault && !line::online() && !siteStartOta());
+  assert(admin("rx resources").find("io=1")!=string::npos);
+  assert(admin("rx line").find("line=fault")!=string::npos);
+  if (!nvsFault) checkReadFault();
+  assert(usb("site line init").find("SITE ERR")==0);
+  const bool damaged=step=="outage-corrupt", mismatch=step=="outage-mismatch";
+  if (damaged) flipStationByte();
+  if (mismatch) nv.at("line8redo")[0]^=1;
+  const auto image=poolImage(), tag=nv.at("line8redo");
+  notified=false;
+  tick+=6000;
+  sitePoll();
+  assert(!uploading && !notified && posts==1 && !delivered);
+  assert(nv.at("line8redo")==tag && poolImage()==image);
+  if (damaged || mismatch) {
+    assert(line::fault && !line::online() && !siteStartOta());
+    // Repair only the test fixture. A second unattended remount would now
+    // succeed, exposing an unbounded recovery loop.
+    line::medium.closeFile();
+    if (damaged) flipStationByte();
+    if (mismatch) nv.at("line8redo")=marker;
+    const auto repaired=poolImage();
+    for (int i=0;i<3;++i) { tick+=900000; sitePoll(); }
+    assert(!uploading && !notified && line::fault && !line::online());
+    assert(!siteStartOta() && poolImage()==repaired && nv.at("line8redo")==marker);
+    return;
+  }
+  assert(line::online() && !line::fault && line::pending()==1);
+  if (step=="outage-limit") {
+    for (int i=2;i<=4;++i) {
+      line::medium.closeFile();
+      admin("rx line show 0");
+      assert(line::fault && !line::online());
+      tick+=6000;
+      sitePoll();
+      assert(!uploading && !notified && line::online()==(i<=3));
+    }
+    assert(line::fault && !siteStartOta() && nv.at("line8redo")==marker);
+    assert(poolImage()==image && line::pending()==1 && posts==1);
+    return;
+  }
+  tick+=60000;
+  upload({{200,accepted}});
+  assert(lastResult==200 && posts==2 && received==1 && delivered==1 && !line::pending());
+  assert(admin("rx line show 0").find("q=0 high=5 through=5 hold=0")!=string::npos);
+  if (!nvsFault) checkReadFault();
+}
 void checkClock(const string &step) {
   const auto before=nv;
   assert(ready && !journal[0].count && (!siteLineActive() || (line::online() && !line::pending())));
@@ -369,6 +502,7 @@ int main(int argc,char **argv) {
   expectedBearer=string("Bearer ")+cfg.token;
   if (bootTest) checkClock(step);
   else if (step.find("chain-")==0) continuous(step);
+  else if (step.find("outage-")==0) outage(step);
   else if (step=="new") initialise();
   else if (step=="recover") recover();
   else if (step=="after-hold") afterHold();
@@ -513,6 +647,25 @@ class R8DeviceTest(unittest.TestCase):
             self.assertEqual(boot("chain-deliver", root), [fourth])
             self.assertEqual(boot("chain-done", root), [])
             self.assertEqual((root / "nv-trial7").read_bytes(), original)
+            if not paused:
+                self.check_outage(folder, root, boot)
+
+    def check_outage(self, folder, drained, boot):
+        # Copy the real migration fixture after 1..3 were imported and 4 drained.
+        for case in ("timeout", "wrong", "read", "nvs", "corrupt", "mismatch", "odd", "limit"):
+            with self.subTest(outage=case):
+                name = "outage-" + case
+                where = shutil.copytree(drained, folder / name)
+                bodies = boot(name, where)
+                expected = 0 if case == "timeout" else 2 if case in ("read", "nvs") else 1
+                self.assertEqual(len(bodies), expected)
+                for body in bodies:
+                    bat_receiver.validate_activity(body)
+                    self.assertEqual((body["sensor_id"], body["sequence"]), ("bench-bat01", 5))
+                    self.assertEqual(body, bodies[0])
+                if case == "read":
+                    self.assertTrue((where / "nv-line9err").is_file())
+                    self.assertEqual(boot("outage-reboot", where), [])
 
     def check_migration(self, folder, boot):
         # Recover the untouched r7 blobs.  Deliver 3 before 2 so a migration

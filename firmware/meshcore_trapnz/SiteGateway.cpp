@@ -439,6 +439,7 @@ void trapGatewayBegin() {
   if (!mutex || nvs_open("d501",NVS_READWRITE,&storeHandle)!=ESP_OK) return;
   ReadResult result=loadItem("cfg",cfg);
 #ifdef SITE_R8
+  line::loadIncident();
   // Never provision a blank gateway or rotate keys over a live/partial store.
   if (!line::pristine() && (result!=GOOD || loadItem("ap",otaKey)!=GOOD ||
       loadItem("upload",uploadKey)!=GOOD)) {
@@ -480,18 +481,25 @@ void trapGatewayBegin() {
 #ifdef SITE_R8
 
 // Site-only peers never enter the upstream login or command handler.
-bool siteLineActive() { return line::active || line::fault || line::stage.state; }
-int siteCandidates(uint8_t hash,int *out,int base) {
-  if (!mutex || !line::online()) return 0;
+static bool sharedLocked() { return line::active || line::fault || line::stage.state; }
+bool siteLineActive() {
+  if (!mutex) return false;
   Guard lock;
+  return sharedLocked();
+}
+int siteCandidates(uint8_t hash,int *out,int base) {
+  if (!mutex) return 0;
+  Guard lock;
+  if (!line::online()) return 0;
   int n=0;
   for (unsigned i=0;i<line::pool.registered();++i)
     if (line::enabled[i] && line::prefix[i]==hash) out[n++]=base+int(i);
   return n;
 }
 bool siteKey(unsigned index,uint8_t *key) {
-  if (!mutex || !line::online()) return false;
+  if (!mutex) return false;
   Guard lock;
+  if (!line::online()) return false;
   linestore::Station st={};
   if (!line::good(line::pool.describe(index,st)) || st.paused) return false;
   memcpy(key,st.key,32);
@@ -499,7 +507,7 @@ bool siteKey(unsigned index,uint8_t *key) {
 }
 bool siteRecord(const uint8_t *key,const uint8_t *data,size_t size,bool direct,
                 char *response,size_t cap) {
-  if (!mutex || !ready || !line::online() || !key || !data || size<9 || data[4]>>2) return false;
+  if (!mutex || !ready || !key || !data || size<9 || data[4]>>2) return false;
   Guard lock;
   if (!line::online() || window.active || saved || provisioning) return false;
   size_t n=size;
@@ -555,7 +563,7 @@ void trapGatewayReceive(const uint8_t *peer, const char *text) {
   Event event={};
   Guard lock;
 #ifdef SITE_R8
-  if (siteLineActive()) return;
+  if (sharedLocked()) return;
 #endif
   const int i=lookup(peers,laneCount(),peer);
   if (i<0 || !parseField(text,event) || event.kind==BAIT) { ++rejected; return; }
@@ -584,7 +592,12 @@ void sitePoll() {
   Guard lock;
   if (uploading || window.active) return;
 #ifdef SITE_R8
-  if (line::fault || line::stage.state) return;
+  if (line::fault) {
+    if (change.expired(millis())) change.clear();
+    if (change.phase==ReceiverChange::IDLE) line::recoverIdle();
+    return;
+  }
+  if (line::stage.state) return;
 #endif
   if (change.expired(millis())) change.clear();
   if (change.phase==ReceiverChange::PROBE) {
@@ -625,7 +638,7 @@ bool siteStartOta() {
   Guard lock;
   if (window.active || uploading || provisioning || saved || change.phase!=ReceiverChange::IDLE) return false;
 #ifdef SITE_R8
-  if (!ready || line::fault || line::stage.state || failures || (line::active && line::pending())) return false;
+  if (!ready || line::fault || line::stage.state || failures!=line::recovered || (line::active && line::pending())) return false;
   for (unsigned i=0;i<laneCount();++i) if (journal[i].count) return false;
 #endif
   window.active=true;
@@ -647,7 +660,7 @@ void siteCommand(char *command, char *reply, size_t n) {
   Guard lock;
   if (!strcmp(s,"status")) {
 #ifdef SITE_R8
-    if (siteLineActive()) {
+    if (sharedLocked()) {
       snprintf(reply,n,"SITE OK %s peers=%u q=%u rx=%u sent=%u dup=%u reject=%u io=%u last=%d busy=%d ota=%d",
                !ready || !line::online()?"fault":"ready",line::pool.registered(),line::pending(),
                received,delivered,duplicates,rejected,failures,lastResult,int(uploading),int(window.active));
@@ -659,11 +672,15 @@ void siteCommand(char *command, char *reply, size_t n) {
              unsigned(journal[0].count),unsigned(journal[1].count),
              unsigned(journal[2].count),unsigned(journal[3].count),
              received,delivered,duplicates,rejected,failures,lastResult,int(uploading),int(window.active));
+#ifdef SITE_R8
+  } else if (!strcmp(s,"fault")) {
+    line::report("SITE OK",reply,n);
+#endif
   } else if (!strcmp(s,"resources")) {
     resources("SITE OK",reply,n);
   } else if (!strcmp(s,"trial") || !strncmp(s,"trial ",6)) {
 #ifdef SITE_R8
-    if (siteLineActive()) { snprintf(reply,n,"SITE ERR use site line"); return; }
+    if (sharedLocked()) { snprintf(reply,n,"SITE ERR use site line"); return; }
 #endif
     trialCommand(s,reply,n,true);
   } else if (!strcmp(s,"ota-key")) {
@@ -673,7 +690,7 @@ void siteCommand(char *command, char *reply, size_t n) {
 #ifdef SITE_R8
   } else if (!strcmp(s,"line") || !strncmp(s,"line ",5)) {
     line::command(s,reply,n,true);
-  } else if (siteLineActive()) {
+  } else if (sharedLocked()) {
     snprintf(reply,n,"SITE ERR line mode");
 #endif
   } else if (!writable || window.active || saved || uploading || change.phase!=ReceiverChange::IDLE) {
@@ -702,6 +719,16 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
   if (!mutex || !admin || strncmp(command,"rx ",3)) return;
   Guard lock;
   const char *s=command+3;
+#ifdef SITE_R8
+  // Authenticated, read-only diagnostics stay available while writes are frozen.
+  if (!strcmp(s,"fault")) { line::report("RX",reply,n); return; }
+  if (line::fault) {
+    if (!strcmp(s,"resources")) resources("RX",reply,n);
+    else if (!strcmp(s,"line")) line::command(command+3,reply,n,false);
+    else snprintf(reply,n,"RX storage fault, use rx fault");
+    return;
+  }
+#endif
   if (!ready || saved) {
     snprintf(reply,n,"D5-01-r7 %s",saved?"reboot":writable?"USB setup required":"fault");
     return;
@@ -711,7 +738,6 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
   for (unsigned i=0;i<laneCount();++i) queued+=journal[i].count;
 #ifdef SITE_R8
   if (line::active) queued=line::pending();
-  if (line::fault) { snprintf(reply,n,"RX storage fault"); return; }
   if (line::stage.state && strcmp(s,"line") && strcmp(s,"resources")) {
     snprintf(reply,n,"RX line=pending, USB recovery required");
     return;

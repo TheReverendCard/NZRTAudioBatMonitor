@@ -205,6 +205,19 @@ public:
   unsigned queued() const { return used; }
   bool mounted() const { return ready; }
 
+  // Use only while the caller holds the storage lock.  A clean remount of
+  // the same medium must reproduce every station key hash and queue chain.
+  bool adopt(const Store &other) {
+    if (&media!=&other.media || !other.ready || bound!=other.bound || used!=other.used)
+      return false;
+    for (unsigned i=0;i<bound;++i)
+      if (lanes[i].hash!=other.lanes[i].hash || lanes[i].head!=other.lanes[i].head ||
+          lanes[i].count!=other.lanes[i].count) return false;
+    if (memcmp(next,other.next,sizeof next)) return false;
+    ready=true;  // identical index, preserve scan and scheduling cursor
+    return true;
+  }
+
   // Only initialise fresh, erased storage. Never auto-format on mount error.
   bool create() {
     if (ready) return false;

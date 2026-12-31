@@ -43,7 +43,7 @@ bool nextJob(uint32_t now,bool inBatch) {
   Result result=pool.poll(work.delivery,[now](unsigned i){
     return !held[i] && cooldown[i].open(now);
   });
-  if (result==Result::io) return stopLine();
+  if (result==Result::io) return stopLine(true);
   if (result==Result::ok) { gaugesFirst=true; work.kind=JOB_NOTICE; return true; }
   return !gaugesFirst && nextGauge(now);
 }
@@ -70,6 +70,7 @@ bool prepareJob(char *body,size_t n) {
 void finishJob(int code,const char *reply,size_t n) {
   const unsigned i=work.delivery.station;
   const uint32_t now=millis();
+  if (!online()) return; // an intake fault may have arrived during HTTPS
   bool ack=false;
   if (work.kind==JOB_HEALTH) {
     ack=receipt(policy.name,nullptr,work.stamp,code,reply,n);
@@ -78,8 +79,11 @@ void finishJob(int code,const char *reply,size_t n) {
     Tank &t=*tanks[i];
     ack=receipt(work.delivery.id,work.gauge.boot,work.gauge.seq,code,reply,n);
     if (ack && t.matches(work.gauge)) t.pending=false;
-  } else {
-    ack=good(pool.confirm(work.delivery,code,reply,n));
+  } else if (receipt(work.delivery.id,nullptr,work.delivery.event.seq,code,reply,n)) {
+    // An absent or mismatched receipt must never initiate a storage read.
+    // confirm still compares the complete persisted head under Guard.
+    ack=good(pool.confirm(work.delivery,code,reply,n),code,work.delivery.event.seq);
+    if (fault) cooldown[i].reset();  // restart normal backoff after a valid receipt
   }
   bool outage=code<0 || code==429 || code>=500;
   if (outage) network.fail(now);

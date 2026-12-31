@@ -21,7 +21,37 @@ struct FileTag {
 };
 static_assert(sizeof(FileTag)==16,"line store tag layout");
 constexpr unsigned TagBytes=2*sizeof(FileTag);
+// A numeric journal entry never contains a key, address, name or payload.
+// Offset identifies the affected file region.  Only record a failed operation.
+enum class Op : uint32_t { general, read, seek, check, write, flush, close, reopen,
+                            tag, nvsWrite, nvsRead, redo };
+const char *opName(Op op) {
+  switch (op) {
+    case Op::read: return "read";
+    case Op::seek: return "seek";
+    case Op::check: return "check";
+    case Op::write: return "write";
+    case Op::flush: return "flush";
+    case Op::close: return "close";
+    case Op::reopen: return "reopen";
+    case Op::tag: return "tag";
+    case Op::nvsWrite: return "nvs-set";
+    case Op::nvsRead: return "nvs-get";
+    case Op::redo: return "redo";
+    default: return "other";
+  }
+}
 struct Media {
+  Op op=Op::general;
+  uint32_t where=0;
+  int error=0;
+  void note(Op what,unsigned off,int why=0) {
+    op=what; where=off; error=why;
+  }
+  bool failed(Op what,unsigned off,int why) {
+    note(what,off,why);
+    return false;
+  }
   bool staging=false;
   const char *path() const { return staging ? DraftFile : SITE_R8_FILE; }
   FILE *f=nullptr;
@@ -53,8 +83,12 @@ struct Media {
   }
   bool read(unsigned offset,uint8_t *data,size_t len) {
     if (!(++operations%128)) delay(1);
-    if (!f || offset>length || len>length-offset || fseek(f,long(offset),SEEK_SET) ||
-        fread(data,1,len,f)!=len) return false;
+    if (!f) return failed(Op::read,offset,EBADF);
+    if (offset>length || len>length-offset) return failed(Op::read,offset,EINVAL);
+    errno=0;
+    if (fseek(f,long(offset),SEEK_SET)) return failed(Op::seek,offset,errno);
+    if (fread(data,1,len,f)!=len) return failed(Op::read,offset,errno);
+    note(Op::check,offset);  // includes CRC, ownership and read-back comparisons
     if (!opening && offset<=16 && len>16-offset) data[16-offset]=marker();
     // LineStore reads the whole redo and verifies its own trailing CRC.
     if (offset==17 && marker() && (len<4 ||
@@ -62,14 +96,19 @@ struct Media {
     return true;
   }
   bool persist(unsigned offset,const uint8_t *data,size_t len) {
-    if (!f || fseek(f,long(offset),SEEK_SET) || fwrite(data,1,len,f)!=len || fflush(f)) return false;
+    if (!f) return failed(Op::write,offset,EBADF);
+    errno=0;
+    if (fseek(f,long(offset),SEEK_SET)) return failed(Op::seek,offset,errno);
+    if (fwrite(data,1,len,f)!=len) return failed(Op::write,offset,errno);
+    if (fflush(f)) return failed(Op::flush,offset,errno);
     if (opening) return true;
     int rc=fclose(f); f=nullptr;
-    if (rc) return false;
+    if (rc) return failed(Op::close,offset,errno);
     f=fopen(path(),"r+b");
-    return f!=nullptr;
+    return f || failed(Op::reopen,offset,errno);
   }
   bool publish(uint8_t target) {
+    note(Op::tag,16);
     if (target>1 || target==marker() || savedTag.step>=UINT32_MAX-1u) return false;
     FileTag next=savedTag, verified={};
     ++next.step;
@@ -80,21 +119,31 @@ struct Media {
       // The prior tag stays untouched until the atomic NVS switch. A torn
       // inactive tag is repaired by replaying the same verified transaction.
       unsigned pos=tagOffset(next.step);
-      if (!persist(pos,reinterpret_cast<const uint8_t*>(&next),sizeof next) ||
-          fseek(f,long(pos),SEEK_SET) || fread(&verified,1,sizeof verified,f)!=sizeof verified ||
-          memcmp(&verified,&next,sizeof next)) return false;
+      note(Op::tag,pos);
+      if (!persist(pos,reinterpret_cast<const uint8_t*>(&next),sizeof next)) return false;
+      errno=0;
+      if (fseek(f,long(pos),SEEK_SET)) return failed(Op::seek,pos,errno);
+      if (fread(&verified,1,sizeof verified,f)!=sizeof verified) return failed(Op::read,pos,errno);
+      if (memcmp(&verified,&next,sizeof next)) return failed(Op::tag,pos,0);
     }
-    if (!saveItem("line8redo",next) || loadItem("line8redo",verified)!=GOOD ||
-        memcmp(&verified,&next,sizeof next)) return false;
+    esp_err_t rc=nvs_set_blob(storeHandle,"line8redo",&next,sizeof next);
+    if (rc==ESP_OK) rc=nvs_commit(storeHandle);
+    if (rc!=ESP_OK) return failed(Op::nvsWrite,16,int(rc));
+    size_t size=sizeof verified;
+    rc=nvs_get_blob(storeHandle,"line8redo",&verified,&size);
+    if (rc!=ESP_OK || size!=sizeof verified || memcmp(&verified,&next,sizeof next))
+      return failed(Op::nvsRead,16,int(rc));
     savedTag=next;
     if (!target) stable=next;
     prepared=false;
     return true;
   }
   bool write(unsigned offset,const uint8_t *data,size_t len) {
-    if (!f || offset>length || len>length-offset) return false;
+    if (!f) return failed(Op::write,offset,EBADF);
+    if (offset>length || len>length-offset) return failed(Op::write,offset,EINVAL);
     if (offset==16 && len==1) return publish(*data);
     if (offset==17) {
+      note(Op::redo,offset);
       if (marker() || len<4) return false;
       proposed=linestore::crc(data,len-4,stable.check);
       prepared=true;
@@ -147,13 +196,64 @@ struct Job {
 };
 Job work;
 bool online() { return active && !fault && pool.mounted(); }
-bool stopLine() {
-  if (!fault) ++failures;
+// One best-effort non-secret record, retained across restarts.  It has no
+// authority over recovery.  Never write a diagnostic while mounting a store.
+struct Incident {
+  uint32_t magic, tick, step, offset, seq, queued;
+  Op op;
+  int32_t http, error;
+};
+constexpr uint32_t IncidentMagic=0x39524631;
+Incident incident={};
+bool prior=false, logged=false, scheduled=false;
+unsigned attempts=0, recovered=0;
+uint32_t retryStoreAt=0;
+FileTag expected={};
+unsigned expectedStations=0;
+void loadIncident() {
+  Incident savedEntry={};
+  if (loadItem("line9err",savedEntry)==GOOD && savedEntry.magic==IncidentMagic) {
+    incident=savedEntry;
+    prior=logged=true;
+  }
+}
+void report(const char *pre,char *out,size_t n) {
+  if (!incident.magic) {
+    snprintf(out,n,"%s fault=%s log=none",pre,fault?"stop":"clear");
+    return;
+  }
+  snprintf(out,n,"%s fault=%s op=%s err=%ld off=%lu step=%lu seq=%lu http=%ld q=%lu t=%lu log=%s",
+      pre,fault?(scheduled?"wait":"stop"):"clear",opName(incident.op),long(incident.error),
+      (unsigned long)incident.offset,(unsigned long)incident.step,(unsigned long)incident.seq,
+      long(incident.http),(unsigned long)incident.queued,(unsigned long)(incident.tick/1000u),
+      prior?"prior":logged?"saved":"ram");
+}
+bool stopLine(bool storage=false,int http=0,uint32_t seq=0) {
+  if (fault) return false;
   fault=true;
+  ++failures;
+  if (active) {
+    const uint32_t now=millis();
+    expected=medium.savedTag;
+    expectedStations=pool.registered();
+    incident={IncidentMagic,now,expected.step,storage?medium.where:0u,seq,pool.queued(),
+              storage?medium.op:Op::general,http,storage?medium.error:0};
+    prior=false;
+    // One attempt per incident, at most three in a boot.  Uncertain redo,
+    // initialisation, configuration and other faults always stay stopped.
+    scheduled=storage && ready && !medium.staging && !medium.opening &&
+              expected.generation && !(expected.step&1u) &&
+              attempts<3 && failures==recovered+1;
+    retryStoreAt=now+5000u;
+    logged=saveItem("line9err",incident);
+    char message[160];
+    report("SITE",message,sizeof message);
+    Serial.println(message);
+  }
   return false;
 }
-bool good(Result status) {
-  if (status==Result::io) return stopLine();
+bool good(Result status,int http=0,uint32_t seq=0) {
+  if (status==Result::io) return stopLine(true,http,seq);
   return status==Result::ok;
 }
 bool setHeld(unsigned i,bool state) {
@@ -239,6 +339,52 @@ bool originalTrial(uint32_t anchor,TrialRecord &trial) {
   if (trialMode ? (result!=GOOD || trial.mode!=trialMode || !validTrial(trial)) :
                   result!=MISSING) return false;
   return trialAnchor(trial)==anchor;
+}
+// Called once from the idle main loop under Guard.  Reuse the existing
+// validated mount, but forbid redo here.  A changed marker needs the full
+// boot recovery path.  No creation, formatting, NVS repair or file writes.
+bool revalidate() {
+  Activation a={};
+  TrialRecord original={};
+  Holds bitmap={};
+  Policy disk={3600,0,0,"",""};
+  if (loadItem("line8",a)!=GOOD || a.state!=Published ||
+      !originalTrial(a.source,original) || presence(DraftFile)!=0 ||
+      loadItem("line8held",bitmap)!=GOOD) return false;
+  for (unsigned i=0;i<MaxStations;++i)
+    if (held[i]!=bool(bitmap[i/8]&(1u<<(i%8)))) return false;
+  if (loadItem("line8cfg",disk)==BAD || !disk.valid() ||
+      disk.low!=policy.low || disk.critical!=policy.critical || disk.interval!=policy.interval ||
+      strcmp(disk.name,policy.name) || strcmp(disk.ntp,policy.ntp)) return false;
+  if (!medium.openExisting(Pool::bytes) || medium.marker() ||
+      memcmp(&expected,&medium.savedTag,sizeof expected)) return false;
+  // Keep the original index for diagnosis if the rebuilt one is incomplete.
+  Pool *candidate=new(std::nothrow) Pool(medium);
+  if (!candidate) return false;
+  bool ok=candidate->mount() && candidate->registered()==expectedStations &&
+          candidate->queued()==incident.queued &&
+          (!trialMode || candidate->retainsImport(original.data));
+  for (unsigned i=0;ok && i<expectedStations;++i) {
+    Station st={};
+    ok=candidate->describe(i,st)==Result::ok && prefix[i]==st.key[0] &&
+       enabled[i]==!st.paused && bool(tanks[i])==(st.role==Role::tank);
+  }
+  if (ok) ok=pool.adopt(*candidate);
+  delete candidate;
+  return ok;
+}
+void recoverIdle() {
+  if (!scheduled || !due(millis(),retryStoreAt)) return;
+  scheduled=false;
+  ++attempts;
+  if (!revalidate()) {
+    medium.closeFile();
+    Serial.println("SITE storage validation failed, stopped");
+    return;
+  }
+  ++recovered;
+  fault=false;
+  Serial.println("SITE storage revalidated");
 }
 bool restore() {
   Activation a={};
@@ -345,7 +491,7 @@ void command(char *s,char *out,size_t n,bool usb) {
       Events,blocked(),refused);
     return;
   }
-  if (!ready || saved || fault || failures || uploading || provisioning || window.active ||
+  if (!ready || saved || fault || failures!=recovered || uploading || provisioning || window.active ||
       change.phase!=ReceiverChange::IDLE) return;
   if (usb && (!strcmp(s,"line init") || !strcmp(s,"line retry-init"))) {
     if (initialiseLine(!strcmp(s,"line retry-init"))) snprintf(out,n,"SITE OK line active");

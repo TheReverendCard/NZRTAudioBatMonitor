@@ -190,7 +190,7 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("upstream", type=Path)
     args.add_argument("--check", action="store_true")
-    args.add_argument("--r8", action="store_true", help="isolated development build, requires bench validation")
+    args.add_argument("--r9", action="store_true", help="isolated development build, requires bench validation")
     opts = args.parse_args()
     root = opts.upstream.resolve()
     here = Path(__file__).resolve().parent
@@ -208,7 +208,7 @@ def main():
     esp = root / "src/helpers/ESP32Board.cpp"
     updater = root / "arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp"
     files = FILES
-    if opts.r8:
+    if opts.r9:
         import overlay_r8
         files += overlay_r8.FILES
     changes = {app / f: (here / f).read_bytes() for f in files}
@@ -216,7 +216,7 @@ def main():
         if path.exists() or path.is_symlink():
             raise SystemExit("Refusing to overwrite existing overlay or local configuration")
     upstream = (mesh, setup, esp, board, updater)
-    if opts.r8:
+    if opts.r9:
         upstream += (app / "MyMesh.h",)
     for path in [*changes, *upstream]:
         if path.resolve() != path:
@@ -224,7 +224,7 @@ def main():
     changes.update({p: p.read_bytes() for p in upstream})
     repeater_edits(changes, mesh, setup)
     ota_edits(changes, esp, updater)
-    if opts.r8:
+    if opts.r9:
         overlay_r8.stage(changes, app)
     changes[board] += b"\n" + ENV.encode()
     if not opts.check:

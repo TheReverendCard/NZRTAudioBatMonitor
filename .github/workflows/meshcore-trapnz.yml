@@ -80,26 +80,26 @@ jobs:
           name: BatActivity-tools
           path: /tmp/notifications/
           if-no-files-found: error
-      - name: Build D5-01-r8 bench candidate with opt-in shared storage
+      - name: Build D5-01-r9 bench candidate with opt-in shared storage
         run: |
           git clone --branch repeater-v1.19.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-site
           python prepare_field.py /tmp/meshcore-site --check
-          python prepare_field.py /tmp/meshcore-site --r8 --check
-          python prepare_field.py /tmp/meshcore-site --r8
+          python prepare_field.py /tmp/meshcore-site --r9 --check
+          python prepare_field.py /tmp/meshcore-site --r9
           pio run -d /tmp/meshcore-site -e site_heltec_v3
           mkdir -p /tmp/d5
-          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r8-Heltec-V3-OTA.bin
+          cp /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin /tmp/d5/D5-01-r9-Heltec-V3-OTA.bin
           cp receiver.py R8_BENCH.md LINE_STORE_R8.md FIELD.md BAT_ACTIVITY.md BatActivity.h BridgeCore.h /tmp/d5/
-          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r8.
+          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r9.
           grep -Fq 'b"SITE OK D5-01-r5"' provision.py
-          sed 's/D5-01-r5/D5-01-r8/g' provision.py > /tmp/d5/provision_r8.py
-          python -B /tmp/d5/provision_r8.py --help > /dev/null
+          sed 's/D5-01-r5/D5-01-r9/g' provision.py > /tmp/d5/provision_r9.py
+          python -B /tmp/d5/provision_r9.py --help > /dev/null
           cd /tmp/d5
           echo "$GITHUB_SHA" > SOURCE.txt
           sha256sum *.bin *.py *.md *.h SOURCE.txt > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: D5-01-r8-BENCH-Heltec-V3-OTA
+          name: D5-01-r9-BENCH-Heltec-V3-OTA
           path: /tmp/d5/
           if-no-files-found: error

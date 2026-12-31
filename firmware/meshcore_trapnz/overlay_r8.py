@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""R8-only edits on top of the checked v1.19.0 repeater overlay."""
+"""Shared-storage r9 edits on top of the checked v1.19.0 repeater overlay."""
 from prepare import edit
 
 FILES = ("R8Types.h", "R8Radio.h", "R8Runtime.h", "R8Delivery.h", "TankFrame.h", "LineStore.h")
@@ -10,8 +10,8 @@ def stage(changes, app):
     head = app / "MyMesh.h"
     main = app / "main.cpp"
     site = app / "SiteGateway.cpp"
-    changes[site] = b'#define SITE_R8 1\n' + changes[site].replace(b'D5-01-r7', b'D5-01-r8')
-    changes[mesh] = changes[mesh].replace(b'D5-01-r7', b'D5-01-r8')
+    changes[site] = b'#define SITE_R8 1\n' + changes[site].replace(b'D5-01-r7', b'D5-01-r9')
+    changes[mesh] = changes[mesh].replace(b'D5-01-r7', b'D5-01-r9')
     edit(changes, head, '#include <Mesh.h>', '#include <Mesh.h>\n#include "R8Radio.h"')
     edit(changes, head, '  int  matching_peer_indexes[MAX_CLIENTS];', '''  int matching_peer_indexes[MAX_CLIENTS+SitePeers];
   bool sensor_key_ok=false;

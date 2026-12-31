@@ -104,9 +104,12 @@ void MyMesh::getPeerSharedSecret
   int i = matching_peer_indexes[sender_idx];
   if (i < 0 || i >= acl.getNumClients()) {
 """ + mesh
-        changes = {MESH: mesh.encode(), SETUP: setup.encode(), Path("SiteGateway.cpp"): b"",
+        changes = {MESH: mesh.encode(), SETUP: setup.encode(), Path("SiteGateway.cpp"): b"D5-01-r7",
                    Path("MyMesh.h"): b"#include <Mesh.h>\n  int  matching_peer_indexes[MAX_CLIENTS];"}
         overlay_r8.stage(changes, Path("."))
+        self.assertIn(b"D5-01-r9", changes[Path("SiteGateway.cpp")])
+        self.assertIn(b"D5-01-r9", changes[MESH])
+        self.assertIn(b"R8 STORED ", (Path(__file__).parent / "SiteGateway.cpp").read_bytes())
         sensor = changes[MESH].decode().split("void MyMesh::sensorMessage(", 1)[1]
         self.assertIn("siteRecord(key,data,len,direct,", sensor)
         self.assertIn("sendDirect(response,packet->path,0,", sensor)
