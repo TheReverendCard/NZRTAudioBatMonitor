@@ -193,6 +193,7 @@ def main():
     builds = args.add_mutually_exclusive_group()
     builds.add_argument("--r10", action="store_true", help="previous shared-storage build")
     builds.add_argument("--r11", action="store_true", help="shared storage and gateway radio telemetry")
+    builds.add_argument("--r12", action="store_true", help="field diagnostics, network trial and boot validation")
     opts = args.parse_args()
     root = opts.upstream.resolve()
     here = Path(__file__).resolve().parent
@@ -210,29 +211,37 @@ def main():
     esp = root / "src/helpers/ESP32Board.cpp"
     updater = root / "arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp"
     files = FILES
-    if opts.r10 or opts.r11:
+    if opts.r10 or opts.r11 or opts.r12:
         import overlay_r8
         files += overlay_r8.FILES
-    if opts.r11:
+    if opts.r11 or opts.r12:
         files += ("R11Telemetry.h",)
+    if opts.r12:
+        import overlay_r12
+        files += overlay_r12.FILES
     changes = {app / f: (here / f).read_bytes() for f in files}
     for path in [*changes, app / "GatewayConfig.local.h", app / "Gateway.cpp"]:
         if path.exists() or path.is_symlink():
             raise SystemExit("Refusing to overwrite existing overlay or local configuration")
     upstream = (mesh, setup, esp, board, updater)
-    if opts.r10 or opts.r11:
+    if opts.r10 or opts.r11 or opts.r12:
         upstream += (app / "MyMesh.h",)
+    if opts.r12:
+        upstream += (root / "src/Packet.h", root / "src/Dispatcher.cpp")
     for path in [*changes, *upstream]:
         if path.resolve() != path:
             raise SystemExit(f"Refusing to follow a redirected path: {path}")
     changes.update({p: p.read_bytes() for p in upstream})
     repeater_edits(changes, mesh, setup)
     ota_edits(changes, esp, updater)
-    if opts.r10 or opts.r11:
+    if opts.r10 or opts.r11 or opts.r12:
         overlay_r8.stage(changes, app)
-    if opts.r11:
+    if opts.r11 or opts.r12:
         overlay_r8.telemetry(changes, app)
     changes[board] += b"\n" + ENV.encode()
+    if opts.r12:
+        overlay_r12.stage(changes, app, esp, root)
+        changes[board] += b"build_flags = ${env:Heltec_v3_repeater.build_flags}\n  -D SITE_R12=1\n"
     if not opts.check:
         for path, content in changes.items():
             path.write_bytes(content)

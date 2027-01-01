@@ -64,7 +64,9 @@ jobs:
           /tmp/r8-test
           node browser/test.mjs
           node browser/test-capacity.mjs
-          python -B -m unittest -v test_receiver test_provision test_field_overlay test_device test_bat_receiver test_bat_pull test_bat_mqtt test_bat_broker test_tank_history test_mixed_receiver test_r8_device test_gateway_health_ext
+          c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_r12_boot.cpp -o /tmp/r12-boot && /tmp/r12-boot
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_r12_wifi.cpp -o /tmp/r12-wifi && /tmp/r12-wifi
+          python -B -m unittest -v test_receiver test_provision test_field_overlay test_device test_bat_receiver test_bat_pull test_bat_mqtt test_bat_broker test_tank_history test_mixed_receiver test_r8_device test_gateway_health_ext test_r12_device test_r12_health
       - name: Package optional notification tools independently of radio firmware
         run: |
           docker compose version
@@ -80,30 +82,52 @@ jobs:
           name: BatActivity-tools
           path: /tmp/notifications/
           if-no-files-found: error
-      - name: Build D5-01-r11 bench candidate with gateway telemetry
+      - name: Build D5-01-r12 bench candidate with gateway telemetry
         run: |
           git clone --branch repeater-v1.19.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-site
           python prepare_field.py /tmp/meshcore-site --check
           python prepare_field.py /tmp/meshcore-site --r10 --check
           python prepare_field.py /tmp/meshcore-site --r11 --check
-          python prepare_field.py /tmp/meshcore-site --r11
+          python prepare_field.py /tmp/meshcore-site --r12 --check
+          python prepare_field.py /tmp/meshcore-site --r12
           pio run -d /tmp/meshcore-site -e site_heltec_v3
-          mkdir -p /tmp/d5
+          nm=$(find "$HOME/.platformio/packages" -type f -name xtensa-esp32s3-elf-nm -print -quit)
+          "$nm" /tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.elf > /tmp/site-symbols
+          grep -E ' [Tt] verifyRollbackLater
           app=/tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin
           echo "OTA image $(stat -c %s "$app") bytes"
           test "$(stat -c %s "$app")" -lt $((0x330000))
-          cp "$app" /tmp/d5/D5-01-r11-Heltec-V3-OTA.bin
+          cp "$app" /tmp/d5/D5-01-r12-Heltec-V3-OTA.bin
           cp receiver.py R8_BENCH.md LINE_STORE_R8.md FIELD.md BAT_ACTIVITY.md BatActivity.h BridgeCore.h /tmp/d5/
-          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r11.
+          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r12.
           grep -Fq 'b"SITE OK D5-01-r5"' provision.py
-          sed 's/D5-01-r5/D5-01-r11/g' provision.py > /tmp/d5/provision_r11.py
-          python -B /tmp/d5/provision_r11.py --help > /dev/null
+          sed 's/D5-01-r5/D5-01-r12/g' provision.py > /tmp/d5/provision_r12.py
+          python -B /tmp/d5/provision_r12.py --help > /dev/null
           cd /tmp/d5
           echo "$GITHUB_SHA" > SOURCE.txt
           sha256sum *.bin *.py *.md *.h SOURCE.txt > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: D5-01-r11-BENCH-Heltec-V3-OTA
+          name: D5-01-r12-BENCH-Heltec-V3-OTA
+          path: /tmp/d5/
+          if-no-files-found: error /tmp/site-symbols
+          mkdir -p /tmp/d5
+          app=/tmp/meshcore-site/.pio/build/site_heltec_v3/firmware.bin
+          echo "OTA image $(stat -c %s "$app") bytes"
+          test "$(stat -c %s "$app")" -lt $((0x330000))
+          cp "$app" /tmp/d5/D5-01-r12-Heltec-V3-OTA.bin
+          cp receiver.py R8_BENCH.md LINE_STORE_R8.md FIELD.md BAT_ACTIVITY.md BatActivity.h BridgeCore.h /tmp/d5/
+          # Keep the r5 helper pinned for existing installations. Gate the packaged tool on r12.
+          grep -Fq 'b"SITE OK D5-01-r5"' provision.py
+          sed 's/D5-01-r5/D5-01-r12/g' provision.py > /tmp/d5/provision_r12.py
+          python -B /tmp/d5/provision_r12.py --help > /dev/null
+          cd /tmp/d5
+          echo "$GITHUB_SHA" > SOURCE.txt
+          sha256sum *.bin *.py *.md *.h SOURCE.txt > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D5-01-r12-BENCH-Heltec-V3-OTA
           path: /tmp/d5/
           if-no-files-found: error

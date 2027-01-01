@@ -1,4 +1,24 @@
-# R1 r11 bench candidate
+# R1 r12 field candidate
+
+**1 January 2027.  Receiver first.**  Intended for a configured Heltec V3 running r11 with active shared storage, working local administration and a previous bootable app.  This is a single OTA application.  Keep the old application for fallback.  Never give a whole flash backup or a partition image to the OTA page.
+
+1. Upgrade the notification receiver for GatewayHealth messages up to 768 bytes.  The legacy limit still applies to observations.  Confirm a normal r11 health report, MQTT and the existing records before updating the radio.  The new receiver supports r10, r11 and r12.
+2. Check the queues are empty, station history matches the receiver, and a separate administrator is present.  Use stable power and the existing authenticated OTA hotspot.  Select only the verified Heltec V3 application.  Keep the antenna fitted.
+3. On a rollback-capable bootloader r12 delays confirmation until the radio has initialised, the store is readable, local identity and administrator entries are present, and both tasks have progressed.  The gate requires three seconds of loop progress, has a 75 second deadline and a 90 second timer.  A network outage alone does not reject the application.  This checks local state, not over-the-air connectivity or the full identity against an external backup.
+4. Check **rx line metrics** for boot=passed after an OTA trial.  A later normal boot reports valid.  Investigate unverified, norollback, failed or persistent trial before deployment.  Check **rx line show 0**, **rx fault** and one automatic extended health report.  A prior incident is kept.  If needed, upload the old r11 application manually while administration and OTA are available.  Rollback of an unconfirmed trial requires a working previous slot and compatible bootloader.  A confirmed app does not automatically revert if a later problem develops.
+
+## Changes in r12
+
+* One health session includes chip temperature in tenths of a degree Celsius when the driver succeeds, radio counts, firmware, reset reason, r12 start count, last Wi-Fi failure, current Wi-Fi RSSI when available, previous delivery result, minimum free heap, filesystem space and fault state.  Chip temperature is internal to the ESP32-S3.  Missing data stays unknown.  A stopped store can report through the health path independently of its event queue.  A failed startup still requires receiver-side missed-contact monitoring.
+* **rx line link INDEX** reports the final radio hop for an accepted station packet and its age since reception.  Route format does not establish that the sender is one hop away.
+* **rx line priority** reads the persisted normal-power batching delays.  Supply bat, sprung and routine seconds in that order to change them.  Defaults are 0, 0, 30.  Bat and sprung are bounded by 30 seconds and the routine setting, which is bounded by 300 seconds.  An earlier deadline wins.  Holds, network backoff and power protections still apply.
+* **rx line span INDEX ID PERIOD MIN_MV** enables an in-memory view of healthy, exactly matching heartbeats.  Read with **rx line span INDEX**.  Use 0 0 to disable.  Restart clears this view.  Originals keep individual durable receipts and storage space.
+* **rx line replace INDEX OLD_ID NEW_ID NEW_KEY_HEX** requires a paused, drained station, a new ID and key and the same role.  The previous binding remains paused and still uses its slot.  Provision and record the new assignment separately at the receiver.  Never reuse an identity to reset a sequence.
+* To change the network, start the existing protected maintenance hotspot while idle.  Open **http://192.168.4.1/wifi** on the hotspot and authenticate with the update login.  Use one operation per session.  The new credentials are staged for a restart.  The existing profile is replaced only after a successful authenticated proof from the configured receiver.  Check **rx wifi** after reconnection.  The page requires a healthy empty queue.  It cannot fix a stranded full gateway.  Keep credentials off the radio and out of logs.
+
+Build with **prepare_field.py UPSTREAM --r12** from a clean pinned repeater checkout, then **pio run -d UPSTREAM -e site_heltec_v3**.  The r11 and r10 overlays remain selectable.  Hardware rollback, real sensor accuracy and field operation must be verified separately.
+
+## Earlier r11 bench candidate
 
 **1 January 2027.  Receiver first.**  This build adds optional gateway health fields.  It keeps the existing radio protocol, station registry, queue, TLS fix, update passwords and flash layout.  Leave delivery running on r10 until the receiver accepts both formats.  There is no new initialisation, USB provisioning or station pairing step for a healthy, provisioned r10 with shared storage active.
 

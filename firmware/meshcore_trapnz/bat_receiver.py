@@ -129,6 +129,10 @@ def save(database, allowed, body, *, traps=None, tanks=None, health=None):
     obj = json.loads(body.decode("ascii"), object_pairs_hook=receiver.unique_keys)
     if not isinstance(obj, dict):
         raise ValueError
+    # Only the r12 gateway diagnostics may exceed the original message limit.
+    if len(body) > 768 or (len(body) > 512 and (
+            obj.get("event") != "GatewayHealth" or obj.get("fw") != "D5-01-r12")):
+        raise ValueError
     sensor = obj.get("sensor_id")
     if not isinstance(sensor, str) or not ID.fullmatch(sensor):
         raise ValueError
@@ -225,7 +229,7 @@ class BatHandler(receiver.EventHandler):
             return super().do_POST()  # includes the existing authenticated endpoint proof
         sizes = self.headers.get_all("Content-Length", [])
         if ("Transfer-Encoding" in self.headers or len(sizes) != 1 or
-                not re.fullmatch(r"[1-9][0-9]{0,2}", sizes[0]) or int(sizes[0]) > 512):
+                not re.fullmatch(r"[1-9][0-9]{0,2}", sizes[0]) or int(sizes[0]) > 768):
             return self.reply(400)
         length = int(sizes[0])
         body = self.rfile.read(length)

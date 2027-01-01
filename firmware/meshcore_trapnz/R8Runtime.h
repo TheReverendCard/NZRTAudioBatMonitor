@@ -237,6 +237,9 @@ void report(const char *pre,char *out,size_t n) {
 bool stopLine(bool storage=false,int http=0,uint32_t seq=0) {
   if (fault) return false;
   fault=true;
+#ifdef SITE_R12
+  nextHealth=millis();
+#endif
   ++failures;
   if (active) {
     const uint32_t now=millis();
@@ -488,6 +491,9 @@ void describe(unsigned i,char *out,size_t n,const char *pre) {
       name(st.role),st.id,st.paused?"paused":"active",unsigned(st.count),
       (unsigned long)st.high,(unsigned long)st.through,unsigned(held[i]));
 }
+#ifdef SITE_R12
+#include "R12Controls.h"
+#endif
 void command(char *s,char *out,size_t n,bool usb) {
   const char *pre=usb?"SITE OK":"RX";
   snprintf(out,n,"%s line refused",usb?"SITE ERR":"RX error");
@@ -504,11 +510,19 @@ void command(char *s,char *out,size_t n,bool usb) {
     return;
   }
   if (!online()) return;
+#ifdef SITE_R12
+  if (options(s,out,n,pre)) return;
+#endif
 #ifdef SITE_R11
   if (!strcmp(s,"line metrics")) {
     const uint32_t up=siteUptimeSeconds();
+#ifdef SITE_R12
+    snprintf(out,n,"%s metrics=%s uptime_s=%lu boot=%s wifi_fail=%u",pre,
+             up<basicUntil?"basic":"extended",(unsigned long)up,r12boot::status(),diag.wifiFail);
+#else
     snprintf(out,n,"%s metrics=%s uptime_s=%lu",pre,
              up<basicUntil?"basic":"extended",(unsigned long)up);
+#endif
     return;
   }
 #endif
@@ -542,6 +556,9 @@ void command(char *s,char *out,size_t n,bool usb) {
     if (!number(idx,index) || index>=pool.registered() ||
         !good(pool.describe(index,st)) || strcmp(id,st.id)) return;
     if ((pause || resume) && (!good(pool.pause(index,pause)) || !refresh(index))) return;
+#ifdef SITE_R12
+    if (pause || resume) { spans[index].run={}; links[index]={}; }
+#endif
     if (!pause && !resume) { if (!setHeld(index,false)) return; cooldown[index].reset(); }
     describe(index,out,n,pre);
     return;

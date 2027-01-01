@@ -29,6 +29,11 @@
 #include "R8Radio.h"
 #ifdef SITE_R11
 #include "R11Telemetry.h"
+#ifdef SITE_R12
+#include "R12Boot.h"
+#include "R12Diagnostics.h"
+#include "R12Policy.h"
+#endif
 #endif
 static_assert(SitePeers==r8::MaxStations,"radio registry mismatch");
 #endif
@@ -50,6 +55,9 @@ bool ready=false, provisioning=false, saved=false, writable=false;
 bool uploading=false;
 unsigned received=0, delivered=0, rejected=0, duplicates=0, failures=0;
 int lastResult=0;
+#ifdef SITE_R12
+r12::Diagnostic diag;
+#endif
 uint32_t retryAt[MaxSensors]={}, backoff[MaxSensors]={};
 unsigned cursor=0, chosen=0;
 uint32_t stagedAt=0;
@@ -255,14 +263,25 @@ void pollBootClock() {
   xTaskNotifyGive(worker);
 }
 #endif
-int connectSite() {
+int connectSite(const char *ssid=cfg.ssid,const char *password=cfg.wifi) {
+#ifdef SITE_R12
+  diag.joining();
+#endif
   WiFi.persistent(false);
   if (!WiFi.mode(WIFI_STA)) return -101;
   WiFi.setAutoReconnect(false);
-  WiFi.begin(cfg.ssid,cfg.wifi);
+  WiFi.begin(ssid,password);
   uint32_t start=millis();
   while (WiFi.status()!=WL_CONNECTED && millis()-start<12000) delay(100);
-  if (WiFi.status()!=WL_CONNECTED) return -102;
+  if (WiFi.status()!=WL_CONNECTED) {
+#ifdef SITE_R12
+    diag.timeout();
+#endif
+    return -102;
+  }
+#ifdef SITE_R12
+  diag.connected();
+#endif
   // Upstream's cold boot fallback is March 2026. Catch that as well as epoch.
   if (needsClock()) {
 #ifdef SITE_R8
@@ -367,8 +386,14 @@ int proveReceiver(char *hash, char *confirmation) {
 
 #ifdef SITE_R8
 #include "R8Delivery.h"
+#ifdef SITE_R12
+#include "R12Wifi.h"
+#endif
 #endif
 void runUpload() {
+#ifdef SITE_R12
+  if (wifi12::run()) return;
+#endif
 #ifdef SITE_R8
   // All real jobs call connectSite(), including checks and shared batches.
   // Retries for real work remain governed by the normal backoff.
@@ -427,6 +452,9 @@ void runUpload() {
 }
 
 void uploader(void*) {
+#ifdef SITE_R12
+  r12boot::workerReady();
+#endif
   for (;;) {
     ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     runUpload();
@@ -458,6 +486,11 @@ void clearDraft() {
   provisioning=false;
 }
 } // namespace
+#ifdef SITE_R12
+bool siteWifiSubmit(const char *s,size_t sn,const char *p,size_t pn) {
+  return wifi12::submit(s,sn,p,pn);
+}
+#endif
 
 void trapGatewayBegin() {
   mutex=xSemaphoreCreateMutex();
@@ -500,6 +533,11 @@ void trapGatewayBegin() {
   bootClockDue=millis()+30000u;
 #endif
   ready=writable=true;
+#ifdef SITE_R12
+  diag.init();
+  line::loadTiming();
+  wifi12::begin();
+#endif
   trapGatewayStatus();
 }
 
@@ -531,7 +569,14 @@ bool siteKey(unsigned index,uint8_t *key) {
   return true;
 }
 bool siteRecord(const uint8_t *key,const uint8_t *data,size_t size,bool direct,
-                char *response,size_t cap) {
+                char *response,size_t cap
+#ifdef SITE_R12
+                ,float rssi,float snr,uint32_t heardAt
+#endif
+                ) {
+#ifdef SITE_R12
+  if (r12boot::pending()) return false;
+#endif
   if (!mutex || !ready || !key || !data || size<9 || data[4]>>2) return false;
   Guard lock;
   if (!line::online() || window.active || saved || provisioning) return false;
@@ -549,6 +594,9 @@ bool siteRecord(const uint8_t *key,const uint8_t *data,size_t size,bool direct,
             utc>=1796083200?uint32_t(utc):0)) { ++rejected; return false; }
     ++received;
     line::cooldown[st.index].reset();
+#ifdef SITE_R12
+    line::links[st.index].note(heardAt,rssi,snr,direct);
+#endif
     line::schedule(true,first);
     return false; // latest-value RAM cache is never a durable acknowledgement
   }
@@ -558,7 +606,15 @@ bool siteRecord(const uint8_t *key,const uint8_t *data,size_t size,bool direct,
   else if (line::good(rc)) ++received;
   else { ++rejected; ++line::refused; return false; }
   if (!parseField(text,event)) return false;
+#ifdef SITE_R12
+  line::links[st.index].note(heardAt,rssi,snr,direct);
+  if (rc!=linestore::Result::duplicate) {
+    line::spans[st.index].observe(st,event,millis());
+    line::scheduleEvent(event.kind,first);
+  }
+#else
   if (rc!=linestore::Result::duplicate) line::schedule(event.kind==SPRUNG || event.kind==BatActivity,first);
+#endif
   if (!direct || !response || !cap) return false;
   int len=snprintf(response,cap,"R8 STORED %s %lu",st.id,(unsigned long)event.seq);
   return len>0 && size_t(len)<cap;
@@ -600,11 +656,20 @@ void trapGatewayReceive(const uint8_t *peer, const char *text) {
 }
 
 void sitePoll() {
+#ifdef SITE_R12
+  if (r12boot::pending() && !r12boot::poll(ready && worker && mutex && line::online() &&
+      !line::stage.state && failures==line::recovered && otaKey[0] && uploadKey[0] &&
+      siteAdminPathOK())) return;
+#endif
   if (!mutex) return;
   if (provisioning && millis()-stagedAt>60000) clearDraft();
   bool expired=false;
   {
     Guard lock;
+#ifdef SITE_R12
+    if (ready && line::active) line::countBoot();
+    if (wifi12::poll()) return;
+#endif
     expired=window.expired(millis());
   }
   if (expired) {
@@ -620,6 +685,9 @@ void sitePoll() {
   if (line::fault) {
     if (change.expired(millis())) change.clear();
     if (change.phase==ReceiverChange::IDLE) line::recoverIdle();
+#ifdef SITE_R12
+    if (line::fault && change.phase==ReceiverChange::IDLE) line::pollFault();
+#endif
     return;
   }
   if (line::stage.state) return;
@@ -656,9 +724,15 @@ const char *siteUploadPassword() { return uploadKey[0] ? uploadKey : nullptr; }
 bool siteOtaChunk() {
   if (!mutex) return false;
   Guard lock;
+#ifdef SITE_R12
+  if (!wifi12::otaChunk()) return false;
+#endif
   return window.chunk(millis());
 }
 bool siteStartOta() {
+#ifdef SITE_R12
+  if (r12boot::pending()) return false;
+#endif
   if (!mutex || !siteOtaPassword() || !siteUploadPassword()) return false;
   Guard lock;
   if (window.active || uploading || provisioning || saved || change.phase!=ReceiverChange::IDLE) return false;
@@ -671,6 +745,9 @@ bool siteStartOta() {
   return true;
 }
 bool siteBusy() {
+#ifdef SITE_R12
+  if (r12boot::pending()) return true;
+#endif
   if (!mutex) return false;
   Guard lock;
   return uploading || provisioning || window.active || change.phase!=ReceiverChange::IDLE;
@@ -679,6 +756,9 @@ bool siteBusy() {
 void siteCommand(char *command, char *reply, size_t n) {
   snprintf(reply,n,"SITE ERR");
   if (strncmp(command,"site ",5)) return;
+#ifdef SITE_R12
+  if (r12boot::pending()) return;
+#endif
   char *s=command+5;
   if (!strcmp(s,"version")) { snprintf(reply,n,"SITE OK D5-01-r7"); return; }
   if (!mutex) return;
@@ -744,6 +824,10 @@ void siteAdmin(const uint8_t *admin, char *command, char *reply, size_t n) {
   if (!mutex || !admin || strncmp(command,"rx ",3)) return;
   Guard lock;
   const char *s=command+3;
+#ifdef SITE_R12
+  if (r12boot::pending()) return;
+  if (!strcmp(s,"wifi")) { wifi12::status(reply,n); return; }
+#endif
 #ifdef SITE_R8
   // Authenticated, read-only diagnostics stay available while writes are frozen.
   if (!strcmp(s,"fault")) { line::report("RX",reply,n); return; }

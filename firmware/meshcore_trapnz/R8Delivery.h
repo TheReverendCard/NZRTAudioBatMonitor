@@ -7,6 +7,16 @@ void schedule(bool urgent, bool first) {
   // Never let new arrivals push an existing deadline back.
   if (first || int32_t((now+wait)-nextBatch)<0) nextBatch=now+wait;
 }
+#ifdef SITE_R12
+void scheduleEvent(uint8_t kind,bool first) {
+  if (battery.state==P_LOW || battery.state==P_CRITICAL) {
+    schedule(false,first);
+    return;
+  }
+  const uint32_t requested=millis()+timing.seconds(kind)*1000u;
+  if (first || int32_t(requested-nextBatch)<0) nextBatch=requested;
+}
+#endif
 void sense(uint32_t now) {
   if (!due(now,nextSample)) return;
   mv=siteBatteryMv();
@@ -33,7 +43,15 @@ bool nextGauge(uint32_t now) {
 bool nextJob(uint32_t now,bool inBatch) {
   if (!online() || !network.open(now)) return false;
   work.kind=JOB_NONE;
-  if (*policy.name && due(now,nextHealth)) { work.kind=JOB_HEALTH; return true; }
+  if (*policy.name && due(now,nextHealth)) {
+#ifdef SITE_R12
+    // Only sample from the main loop before turning on Wi-Fi. A heartbeat
+    // that became due during a batch waits until the following poll.
+    if (inBatch) return false;
+    diag.sample(true);
+#endif
+    work.kind=JOB_HEALTH; return true;
+  }
   if (inBatch && battery.state==P_CRITICAL) return false;
   if (!inBatch && !due(now,nextBatch)) {
     // A low battery can defer alarms by five minutes but a gauge expires in two.
@@ -48,7 +66,11 @@ bool nextJob(uint32_t now,bool inBatch) {
   return !gaugesFirst && nextGauge(now);
 }
 bool prepareJob(char *body,size_t n) {
+#ifdef SITE_R12
+  if (!online() && !(fault && active && work.kind==JOB_HEALTH)) return false;
+#else
   if (!online()) return false;
+#endif
   const auto &d=work.delivery;
   uint32_t now=millis(), utc=uint32_t(time(nullptr));
   if (work.kind==JOB_HEALTH) {
@@ -57,12 +79,25 @@ bool prepareJob(char *body,size_t n) {
     int k=snprintf(body,n,"{\"event\":\"GatewayHealth\",\"network\":\"MeshCore\","
       "\"sensor_id\":\"%s\",\"sequence\":%lu,\"interval\":%lu,\"mv\":%u,"
       "\"queued\":%u,\"capacity\":%u,\"io\":%u,\"blocked\":%u,\"power\":\"%s\"}",
-      policy.name,(unsigned long)utc,(unsigned long)policy.interval,mv,pool.queued(),
+      policy.name,(unsigned long)utc,(unsigned long)policy.interval,mv,
+#ifdef SITE_R12
+      fault?unsigned(incident.queued):pool.queued(),
+#else
+      pool.queued(),
+#endif
       Events,failures,blocked(),label(battery.state));
 #ifdef SITE_R11
     const uint32_t up=siteUptimeSeconds();
     extendedReport=up>=basicUntil;
+#ifdef SITE_R12
+    if (extendedReport || fault) {
+      diag.previous=lastResult;
+      return k>0 && radioSnapshot.append(body,n,size_t(k),up) &&
+             diag.append(body,n,fault?opName(incident.op):"clear");
+    }
+#else
     if (extendedReport) return k>0 && radioSnapshot.append(body,n,size_t(k),up);
+#endif
 #endif
     return k>0 && size_t(k)<n;
   }
@@ -75,7 +110,20 @@ bool prepareJob(char *body,size_t n) {
 void finishJob(int code,const char *reply,size_t n) {
   const unsigned i=work.delivery.station;
   const uint32_t now=millis();
+#ifdef SITE_R12
+  if (!online()) {
+    // Even when the store is stopped report its saved fault. Do not read,
+    // dequeue, repair or acknowledge an event from this path.
+    if (fault && work.kind==JOB_HEALTH) {
+      const bool ok=receipt(policy.name,nullptr,work.stamp,code,reply,n);
+      nextHealth=now+(ok?policy.interval*1000u:300000u);
+      lastResult=ok?code:(code==200 || code==201?-105:code);
+    }
+    return;
+  }
+#else
   if (!online()) return; // an intake fault may have arrived during HTTPS
+#endif
   bool ack=false;
   if (work.kind==JOB_HEALTH) {
     ack=receipt(policy.name,nullptr,work.stamp,code,reply,n);
@@ -111,7 +159,11 @@ void runBatch() {
   int code=connectSite();
   uint32_t start=millis();
   for (unsigned k=0;k<8;++k) {
+#ifdef SITE_R12
+    char body[769],reply[88]={};
+#else
     char body[384],reply[88]={};
+#endif
     size_t len=0;
     if (!code) {
       {
@@ -130,6 +182,21 @@ void runBatch() {
   uploading=false;
   nextBatch=millis()+(battery.state==P_CRITICAL?900000u:battery.state==P_LOW?300000u:1000u);
 }
+#ifdef SITE_R12
+// Only an already running shared gateway has a validated policy to send.
+// A failed initial mount still relies on receiver-side missed-contact alerts.
+void pollFault() {
+  const uint32_t now=millis();
+  if (!fault || scheduled || !active || !*policy.name || !due(now,nextHealth)) return;
+  nextHealth=now+300000u;
+  mv=siteBatteryMv();
+  diag.sample(false);
+  radioSnapshot=siteRadioSample();
+  work.kind=JOB_HEALTH;
+  uploading=true;
+  xTaskNotifyGive(worker);
+}
+#endif
 void poll() {
   uint32_t now=millis();
   if (!online() || now-lastPoll<250u) return;

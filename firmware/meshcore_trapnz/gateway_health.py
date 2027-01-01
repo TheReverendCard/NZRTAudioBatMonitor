@@ -9,6 +9,23 @@ import sys
 import time
 
 
+_FAULTS = ('clear', 'read', 'seek', 'check', 'write', 'flush', 'close',
+           'reopen', 'tag', 'nvs-set', 'nvs-get', 'redo', 'other')
+_R12 = dict(reset=(0, 255), boots=(0, 4294967295), lora_rx=(0, 4294967295),
+            lora_tx=(0, 4294967295), heap_min=(0, 4294967295), fs_free=(0, 4294967295),
+            wifi_fail=(0, 255), last_result=(-32768, 32767))
+
+
+def _diagnostics(obj):
+    """One self-contained check-in. Never combine measurements across versions."""
+    data = {key: obj.get(key) for key in _R12}
+    data.update(fw=obj.get('fw'), fault=obj.get('fault'), wifi_dbm=obj.get('wifi_dbm'),
+                temp_c=obj['temp_c10'] / 10 if 'temp_c10' in obj else None)
+    if data['boots'] == 0:  # the persistent count is unavailable
+        data['boots'] = None
+    return data
+
+
 def _validate_curve(curve):
     """Receiver-only calibration points in strictly increasing mV and percent."""
     if not isinstance(curve, list) or not 3 <= len(curve) <= 101:
@@ -84,7 +101,18 @@ def save(database, options, obj, now=None):
             fields['noise_dbm'] = (-160, -1)
         if 'rx_age_s' in obj:
             fields.update(rx_age_s=(0, 4294967295), rssi_dbm=(-160, 0), snr_q4=(-128, 127))
-    if (obj.keys() != set(fields) | {'sensor_id', 'event', 'network', 'power'} or
+    required = {'sensor_id', 'event', 'network', 'power'}
+    if 'fw' in obj:
+        if ('uptime_s' not in obj or obj['fw'] != 'D5-01-r12' or
+                obj.get('fault') not in _FAULTS):
+            raise ValueError("Invalid gateway diagnostics")
+        required.update(('fw', 'fault'))
+        fields.update(_R12)
+        if 'temp_c10' in obj:
+            fields['temp_c10'] = (-100, 800)
+        if 'wifi_dbm' in obj:
+            fields['wifi_dbm'] = (-127, 0)
+    if (obj.keys() != set(fields) | required or
             obj['sensor_id'] != name or obj['event'] != 'GatewayHealth' or
             obj['network'] != 'MeshCore' or obj['power'] not in ('unknown','normal','low','critical')
             or any(type(obj[k]) is not int or not lo <= obj[k] <= hi for k,(lo,hi) in fields.items())
@@ -126,11 +154,15 @@ def snapshot(database, options, now=None):
         state = 'online' if stamp else 'awaiting_first_contact'
     if state != 'online':
         obj = {}
-    pct = (100 * obj['queued'] // obj['capacity']) if obj else None
+    # A stopped event store cannot prove queue depth or station holds.
+    readable = obj.get('fault', 'clear') == 'clear'
+    pct = (100 * obj['queued'] // obj['capacity']) if obj and readable else None
     return dict(contact=state, age_seconds=elapsed,
                 last_seen=datetime.fromtimestamp(received, timezone.utc).isoformat() if stamp else None,
                 battery_mv=obj.get('mv') or None, power=obj.get('power','unknown'),
-                queue_pct=pct, queued=obj.get('queued'), io=obj.get('io'), blocked=obj.get('blocked'),
+                queue_pct=pct, queued=obj.get('queued') if readable else None,
+                io=obj.get('io'), blocked=obj.get('blocked') if readable else None,
+                **_diagnostics(obj),
                 pressure='unknown' if pct is None else 'critical' if pct>=90 else 'warning' if pct>=75 else 'ok',
                 **_telemetry(obj, options, max(elapsed, now - stamp)))
 
@@ -158,8 +190,12 @@ def monitor(database, options, base, stop):
     while not stop.is_set():
         try:
             data = snapshot(database, options)
-            state = (data['contact'], data['power'], data['pressure'], data['io'], data['blocked'])
+            state = (data['contact'], data['power'], data['pressure'], data['io'],
+                     data['blocked'], data['fault'])
             if state != last:
+                if data['fault'] not in (None, 'clear'):
+                    print('WARNING gateway storage fault', options['id'], data['fault'],
+                          file=sys.stderr, flush=True)
                 print("Gateway health", options['id'], state, flush=True)
                 last = state
             if options.get('mqtt'):
