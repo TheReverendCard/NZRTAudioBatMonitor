@@ -49,7 +49,7 @@ Keep original WAVs as evidence.  Spectrograms can be calculated in memory for re
 | 5. ESP32-S3 recorder | Local inference and SD event recordings | Measured memory, latency, power and field performance |
 | 6. Operational monitoring | Activity aggregation with selected evidence retained | Agreed performance criteria sustained in held-out field sessions |
 
-The provisional “90%+” milestone means capturing at least 90% of AR4/AviaNZ reference passes during overlapping operational periods.  This is reference agreement, not independently verified biological accuracy.  False-alert burden, uptime and event-count agreement must also be assessed.  Phone-only events remain unmatched until investigated.
+The original provisional “90%+” milestone means capturing at least 90% of AR4/AviaNZ reference passes during overlapping operational periods. The current development goal is to meet or exceed the co-located AR4 for verified bat passes while minimising noise sent; reserve notifications for high-confidence bat activity. See [the adaptive collection and notification design](docs/HANDOFF.md#2027-01-02-separate-capture-adaptive-upload-filtering-and-notifications). This is reference agreement, not independently verified biological accuracy.  False-alert burden, uptime and event-count agreement must also be assessed.  Phone-only events remain unmatched until investigated.
 
 ## Data and models
 
