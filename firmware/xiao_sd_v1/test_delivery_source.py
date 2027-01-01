@@ -15,8 +15,18 @@ assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS-DELIVERY_DRAIN_SECONDS' in s
 assert 'deliveryNoProgress>=3' not in s and 'if(syncClock())noonSyncAttempts=0;' in s
 deliver=s[s.index('bool runDayDelivery(bool bench,time_t deadline) {'):s.index('void deliveryTest(){')]
 assert 'uploadJournal()' not in deliver and 'time(nullptr)<deadline && WiFi.status()==WL_CONNECTED' in deliver
-assert 'postJournalConnected()' in deliver and 'receiver_unavailable' in deliver
-assert 'XiaoSD-1.0.12' in h and 'Xiao SD v1.0.12 STATUS' in s
+assert 'postJournalConnected()' in deliver and 'DeliveryPlan::canRejoin(' in deliver
+assert 'DayLink::begin(deadline)' in deliver and 'DayLink::stats.active=false' in deliver
+assert deliver.index('deliveryCheckpoint(attempt?')<deliver.index('DayDelivery::scan(')
+assert 'reportDayProgress' in deliver and 'if(!abort && progress && time(nullptr)<deadline)progress();' in q
+assert 'WiFi.setSleep(false)' in deliver and 'WiFi.setSleep(savedSleep)' in deliver
+assert 'syncClockForDelivery(true)' in s and 'syncClockForDelivery(false)' in s
+link=(f/'DayLink.h').read_text()
+assert link.index('WIFI_ALL_CHANNEL_SCAN')<link.index('WIFI_CONNECT_AP_BY_SIGNAL')
+assert s.count('DayLink::prepareStation();')==2 and 'DayLink::apTag()' in s
+assert 'DayLink::stats.active' in h and 'DayLink::post(' in h
+assert 'XiaoSD-1.0.14' in (f/'DayLink.h').read_text()
+assert 'XiaoSD-1.0.14' in h and 'Xiao SD v1.0.14 STATUS' in s
 assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DAY_DELIVERY_RETRY_SECONDS' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
@@ -45,4 +55,4 @@ assert 'files.receiptHint(leaf)' in q and 'clean && !expired() && reconcile(dir,
 assert 'lastProgress=esp_timer_get_time();' in q and 't.stop="no_progress"' in q
 assert 't.stop="cutoff"' in q
 assert 'totals.pending && !totals.failed && totals.sent' in s and 'time(nullptr)<deadline);' in s
-print('V1.0.12 source invariants PASS (not hardware or transport qualification)')
+print('V1.0.14 source invariants PASS (not hardware or transport qualification)')

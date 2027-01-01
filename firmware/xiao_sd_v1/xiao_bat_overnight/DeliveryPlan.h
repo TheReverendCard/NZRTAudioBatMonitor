@@ -19,10 +19,15 @@ inline int64_t nextAttempt(int64_t now, int64_t cutoff, bool complete,
 }
 // An isolated bad file (409, malformed ACK, etc.) must not prevent the
 // next good file from being sent. A receiver outage is different.
+inline bool canRejoin(unsigned attempt,const char *stop,int64_t leftMs) {
+  return !attempt && leftMs>25000 &&
+    (!strcmp(stop,"wifi_connect_failed") || !strcmp(stop,"wifi_disconnected") ||
+     !strcmp(stop,"receiver_unavailable"));
+}
 struct Outage {
   unsigned consecutive=0;
   bool observe(int code) {
-    if(code<=0 || code==429 || code==502 || code==503 || code==504)
+    if(code<=0 || code==429 || code==500 || code==502 || code==503 || code==504)
       ++consecutive;
     else consecutive=0;
     return consecutive>=3;

@@ -181,7 +181,7 @@ int main(){
  assert(posts[605].find("night_20261227")!=string::npos);
  posts.clear();assert(run(true).sent==0 && posts.empty());
  puts("PASS four nights, outage, 2449 WAVs, 1011 prior ACKs, 1438 delivered, zero repeats");
- for(int error : {-1,429,502,503,504}){
+ for(int error : {-1,429,500,502,503,504}){
    reset();for(int i=0;i<12;i++)add(fresh,i);
    offline=error;t=run(false);
    assert(t.sent==0 && t.failed==3 && posts.size()==3 && !strcmp(t.stop,"receiver_unavailable"));
@@ -198,6 +198,31 @@ int main(){
  linkState=-1;offline=-1;t=run(false);
  assert(!strcmp(t.stop,"wifi_disconnected") && posts.size()==1 && t.failed==1);
  linkState=WL_CONNECTED;offline=0;assert(run(true).sent==7);
+ // Recreate the partial 2 January receipt set on six rotated folders.
+ for(const char *why:{"wifi_connect_failed","wifi_disconnected","receiver_unavailable"}){
+   assert(DeliveryPlan::canRejoin(0,why,26000));
+   assert(!DeliveryPlan::canRejoin(1,why,26000));
+   assert(!DeliveryPlan::canRejoin(0,why,25000));
+ }
+ for(const char *why:{"scan_finished","no_progress","cutoff"})
+   assert(!DeliveryPlan::canRejoin(0,why,300000));
+ reset();
+ for(int i=0;i<=760;++i){
+   const string folder="/sd/night_20270101T10000"+std::to_string(i/128)+"Z_12345678";
+   bool received=i>=640 && i<=685 && i!=662 && i!=677 && i!=683;
+   string f=add(folder,i,received,(i==662||i==683||i%127==0)?"periodic":"event");
+   if(i==681)disk.erase(f+".activity.acked");
+ }
+ offline=-10;t=run(false);
+ assert(t.failed==3 && !t.sent && DeliveryPlan::canRejoin(0,t.stop,100000));
+ offline=0; posts.clear();
+ uint8_t tmp[64]; t=Totals{};static int hooks=0;
+ assert(scan("clip","journal","",tmp,sizeof(tmp),999999,1800,false,true,t,[](){++hooks;}));
+ assert(hooks>0 && t.sent==718 && t.acked==761 && t.done==6 && posts.size()==718);
+ assert(posts.front().find("_00677.wav")!=string::npos);
+ for(auto &file:posts)assert(file.find("_00681.wav")==string::npos);
+ posts.clear();assert(!run(true).sent && posts.empty());
+ puts("PASS 761 simulated WAVs, 43 previous receipts, bounded reconnect, independent activity repair");
  const int64_t sunrise=1800000000, start=sunrise+14*3600, stop=start-345;
  int64_t clock=sunrise;
  const int minutes[]={15,15,30,60,120,120};
@@ -231,3 +256,9 @@ with tempfile.TemporaryDirectory() as tmp:
           ['g++','-std=c++17','-Wall','-Wextra','-I'+str(d),str(cpp),'-o',str(exe)])
     subprocess.run(cmd,cwd=tmp,check=True)
     subprocess.run([str(exe)],check=True,cwd=tmp)
+
+# This is also the CI entry point for the delivery simulations.
+if __name__ == "__main__":
+    import sys
+    for suite in ("test_transport.py", "test_rejoin.py"):
+        subprocess.run([sys.executable, "-B", str(root / suite)], check=True)

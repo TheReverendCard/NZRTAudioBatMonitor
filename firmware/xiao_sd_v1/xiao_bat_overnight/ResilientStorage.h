@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include "StorageDiagnostics.h"
+#include "DayLink.h"
 
 // Independent of SD. NVS provides power-loss tolerant key updates; this is a
 // bounded diagnostic journal, not an audio store. Do not erase NVS on upload.
@@ -162,6 +163,8 @@ inline bool connect(const char *ssid,const char *password) {
   return WiFi.status()==WL_CONNECTED;
 }
 inline bool post(const char *url,const char *token,const char *name,const uint8_t *data,size_t n,uint32_t hash,bool captureValid=true,int64_t startUtcUs=0,uint32_t sampleRate=192000,int *responseCode=nullptr) {
+  if(DayLink::stats.active)
+    return DayLink::post(url,token,name,data,n,hash,captureValid,startUtcUs,sampleRate,responseCode);
   if(responseCode)*responseCode=-1;
   WiFiClient client;HTTPClient http;http.setConnectTimeout(2000);http.setTimeout(8000);
   if(!http.begin(client,url))return false;
@@ -170,7 +173,7 @@ inline bool post(const char *url,const char *token,const char *name,const uint8_
   http.addHeader("X-Name",name);http.addHeader("X-FNV1a",h);
   http.addHeader("X-Capture-Valid",captureValid?"1":"0");
   http.addHeader("X-Start-UTC-Us",String((long long)startUtcUs));
-  http.addHeader("X-Firmware","XiaoSD-1.0.12");
+  http.addHeader("X-Firmware","XiaoSD-1.0.14");
   http.addHeader("X-Sample-Rate",String(sampleRate));
   int code=http.POST(const_cast<uint8_t*>(data),n);
   if(responseCode)*responseCode=code;

@@ -99,10 +99,11 @@ inline bool listNames(const char *dir, bool root, bool events, DeliveryPlan::Nam
 }
 
 inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,uint8_t *pcm,size_t cap,
-                 time_t deadline,uint32_t idleSeconds,bool bench,bool audit,Totals &t){
+                 time_t deadline,uint32_t idleSeconds,bool bench,bool audit,Totals &t,void (*progress)()=nullptr){
   uint64_t lastProgress=esp_timer_get_time();
   bool abort=false;
   auto expired=[&](){
+    if(!abort && progress && time(nullptr)<deadline)progress();
     if(time(nullptr)>=deadline){t.stop="cutoff";abort=true;}
     else if(!abort && idleSeconds && uint64_t(esp_timer_get_time())-lastProgress>=uint64_t(idleSeconds)*1000000ULL){
       t.stop="no_progress";abort=true;

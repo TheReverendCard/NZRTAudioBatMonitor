@@ -1,5 +1,5 @@
 /*
-Xiao SD overnight pilot v1.0.12 delivery candidate
+Xiao SD overnight pilot v1.0.14 delivery candidate
 Target: Arduino ESP32 4.0.0, XIAO ESP32S3, OPI PSRAM, USB CDC On Boot.
 
 EDIT WIFI_SSID and WIFI_PASSWORD BELOW before uploading. Use a 2.4GHz network.
@@ -552,7 +552,7 @@ bool useDestination() {
 }
 void printStatus() {
   if(!Serial || micRunning)return;
-  Serial.println("\nXiao SD v1.0.12 STATUS (credentials are not printed)");
+  Serial.println("\nXiao SD v1.0.14 STATUS (credentials are not printed)");
 #if defined(ARDUINO_USB_CDC_ON_BOOT)
   Serial.printf("USB_CDC_ON_BOOT=%d\n",ARDUINO_USB_CDC_ON_BOOT);
 #endif
@@ -646,7 +646,7 @@ void timeAvailable(struct timeval *tv){
   syncCorrectionSeconds=(int64_t(tv->tv_sec)*1000000+tv->tv_usec-expected)/1e6;
   syncNotification.store(true);
 }
-bool syncClock() {
+bool syncClockForDelivery(bool holdConnection) {
   if(!requestActiveCpu()){lastSyncAttemptOK=false;failedSyncs++;lastAttemptBootUs=esp_timer_get_time();return false;}
   // Only while microphone stopped and SD unmounted. Never print credentials.
   lastAttemptBootUs=esp_timer_get_time();syncNotification.store(false);
@@ -655,7 +655,10 @@ bool syncClock() {
   syncOldWallUs=int64_t(before.tv_sec)*1000000+before.tv_usec;
   bool hadClock=clockKnown;
   uint32_t syncBegin=millis();
-  WiFi.mode(WIFI_STA);WiFi.setHostname(Resilience::hostname());WiFi.setAutoReconnect(false);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  WiFi.mode(WIFI_STA);WiFi.setHostname(Resilience::hostname());WiFi.setAutoReconnect(false);
+  if(holdConnection)DayLink::prepareStation();
+  WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  if(holdConnection)WiFi.setScanMethod(WIFI_FAST_SCAN);
   uint32_t start=millis();
   while(WiFi.status()!=WL_CONNECTED && uint32_t(millis()-start)<20000){serviceSerial();pattern(4,2000);delay(50);}
   if(WiFi.status()==WL_CONNECTED) {
@@ -665,7 +668,9 @@ bool syncClock() {
     start=millis();while(!syncNotification.load() && uint32_t(millis()-start)<15000){serviceSerial();pattern(4,2000);delay(50);}
   }
   esp_sntp_stop();
-  WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);delay(100);
+  if(!holdConnection || WiFi.status()!=WL_CONNECTED){
+    WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);delay(100);
+  }
   time_t now=time(nullptr);
   lastSyncAttemptOK=syncNotification.load() && now>1704067200;
   if(lastSyncAttemptOK){
@@ -680,6 +685,7 @@ bool syncClock() {
   if(Serial)Serial.printf("NTP result=%s elapsed_ms=%u utc_epoch=%lld\n",lastSyncAttemptOK?"OK":"FAIL",(unsigned)lastSyncDurationMs,(long long)now);
   return lastSyncAttemptOK;
 }
+bool syncClock(){return syncClockForDelivery(false);}
 
 // NOAA fractional-year approximation. Associate solar UTC hours with the
 // selected NZ calendar date using local noon (avoids a UTC-date rollover bug).
@@ -845,7 +851,7 @@ bool openSession(const char *kind,time_t scheduleStart,time_t scheduleEnd) {
   anchorClock();
   logLine("SLEEP rtc_resume=%d cycles=%u last_sleep_seconds=%lld self_test=%d test_stage=%u last_ntp_ms=%u",resumedFromSleep,(unsigned)sleepCycles,(long long)lastSleepDurationSeconds,SLEEP_SELF_TEST,(unsigned)testStage,(unsigned)lastSyncDurationMs);
   logLine("POWER cpu_mhz=%u active_cpu_mhz=%u daytime_cpu_mhz=%u daytime_reduction=%d clock_switch_failures=%u",getCpuFrequencyMhz(),cpuPower.activeMHz(),cpuPower.idleMHz(),cpuPower.enabled(),cpuPower.failures());
-  logLine("Xiao SD overnight pilot v1.0.12 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
+  logLine("Xiao SD overnight pilot v1.0.14 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
   logLine("AUDIO fs=192000 detector_fs=96000 channels=1 bits=16 gain=8 cic3_decimation=16 detector_fir_taps=127 detector_fir_cutoff_hz=43000 sd_spi_hz=%u",unsigned(SD_SPI_HZ));
   logLine("DETECTOR experimental_highpass_20k rms_multiplier=%.2f min_rms=%.2f window_samples=512 windows_required=1",TRIGGER_RMS_MULTIPLIER,MIN_TRIGGER_RMS);
   logLine("RECORD pretrigger_samples=%u post_event_seconds=%u max_seconds=%u periodic_seconds=%u periodic_clip_seconds=%u",(unsigned)(PRE),(unsigned)(POST_EVENT_SECONDS),(unsigned)(MAX_CLIP_SECONDS),(unsigned)(PERIODIC_SECONDS),(unsigned)(PERIODIC_CLIP_SECONDS));
@@ -896,7 +902,7 @@ void rotateNightLog() {
   char prior[96];
   snprintf(prior,sizeof(prior),"%s",folder);
   snprintf(folder,sizeof(folder),"%s",next);
-  logLine("Xiao SD overnight pilot v1.0.12 field candidate kind=night continuation=1");
+  logLine("Xiao SD overnight pilot v1.0.14 field candidate kind=night continuation=1");
   logLine("SEGMENT_OPEN prior=%s seq=%u summary_scope=whole_night",prior,unsigned(clipSequence));
   logSyncState();
   logFile.flush();
@@ -1291,8 +1297,9 @@ void setup() {
   SDTrace::mark(SDTrace::IDLE);
   restoreSleepState();
   if(!resumedFromSleep){deliveryNextEpoch=0;morningSyncPending=false;deliveryAuditWeek=-1;deliveryNoProgress=0;}
-  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.12 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
+  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.14 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
   WiFi.persistent(false);WiFi.mode(WIFI_OFF);
+  DayLink::listen();
   ring=(int16_t*)heap_caps_malloc(PRE*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
   clip=(int16_t*)heap_caps_malloc(CLIP*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
   fatalConfig=!ring || !clip || !strcmp(WIFI_SSID,"YOUR_WIFI_NAME") || !strcmp(WIFI_PASSWORD,"YOUR_WIFI_PASSWORD") || strlen(WIFI_SSID)==0 ||
@@ -1354,8 +1361,16 @@ void loop() {
   // Daytime delivery is bounded and idle-only. Clock sync follows sunrise.
   if(ENABLE_DAY_BULK && morningSyncPending && now<start-(time_t)PRE_NIGHT_WAKE_SECONDS){
     morningSyncPending=false;
-    bool synced=syncClock();
-    now=time(nullptr);if(!nightWindow(now,start,end))return;
+    // Retain a working dawn association for the immediately following pass.
+    // Never carry Wi-Fi into a clock-corrected night or idle sleep.
+    bool synced=syncClockForDelivery(true);
+    now=time(nullptr);
+    bool scheduleOK=nightWindow(now,start,end);
+    if(!scheduleOK || now>=start-(time_t)PRE_NIGHT_WAKE_SECONDS-DELIVERY_DRAIN_SECONDS ||
+       FORCE_WIFI_ONLY || Resilience::latched || now<deliveryNextEpoch){
+      WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);
+    }
+    if(!scheduleOK)return;
     char detail[160];
     snprintf(detail,sizeof(detail),"DAWN_CLOCK ok=%d correction_s=%.6f back_before_sunrise=%d",
              synced,synced?syncCorrectionSeconds:0.0,now>=start && now<end);
@@ -1366,7 +1381,10 @@ void loop() {
   if(ENABLE_DAY_BULK && !FORCE_WIFI_ONLY && !Resilience::latched && now>=deliveryNextEpoch && now<start-(time_t)PRE_NIGHT_WAKE_SECONDS-DELIVERY_DRAIN_SECONDS){
     time_t deadline=start-(time_t)PRE_NIGHT_WAKE_SECONDS;
     const time_t cutoff=deadline-DELIVERY_DRAIN_SECONDS;
-    bool complete=runDayDelivery(false,cutoff);now=time(nullptr);
+    bool complete=runDayDelivery(false,cutoff);
+    // Includes early SD mount, clock or memory failures after a dawn handoff.
+    if(WiFi.getMode()!=WIFI_OFF){WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);}
+    now=time(nullptr);
     if(complete || deliveryLastSent)deliveryNoProgress=0;else if(deliveryNoProgress<255)deliveryNoProgress++;
     deliveryNextEpoch=DeliveryPlan::nextAttempt(now,cutoff,complete,deliveryNoProgress,DAY_DELIVERY_RETRY_SECONDS);
     if(Serial)Serial.printf("DAY_RETRY complete=%d stalled=%u next_epoch=%lld cutoff_epoch=%lld\n",
@@ -1403,6 +1421,40 @@ bool uploadJournal() {
   WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);return ok;
 }
 
+// V1's persisted journal stores at most 191 printable characters per entry.
+// A checkpoint never counts as a WAV or activity acknowledgement.
+void deliveryCheckpoint(const char *phase){
+  const auto &v=DayLink::stats;
+  const uint64_t now=DayLink::ms();
+  char msg[192];
+  snprintf(msg,sizeof(msg),
+    "DAY_%s ap=%06x rssi=%ld ch=%d ps=%d wav_ack=%u Bps=%u last_ms=%u err=%u code=%d sent_bytes=%u remain_s=%lu",
+    phase,DayLink::apTag(),(long)WiFi.RSSI(),int(WiFi.channel()),int(WiFi.getSleep()),v.wav,
+    DayLink::rate(),v.ackMs,v.errors,v.error,v.failedBytes,
+    (unsigned long)((v.end>now)?(v.end-now)/1000:0));
+  Resilience::record(msg);
+  Serial.println(msg);
+  DayLink::checkpoint();
+  if(WiFi.status()==WL_CONNECTED && DayLink::ms()+1000<v.end)postJournalConnected();
+}
+void reportDayProgress(){
+  if(DayLink::due())deliveryCheckpoint("PROGRESS");
+}
+
+bool connectDelivery(time_t deadline){
+  if(WiFi.status()==WL_CONNECTED)return true;
+  if(time(nullptr)>=deadline || DayLink::ms()>=DayLink::stats.end)return false;
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(Resilience::hostname());
+  DayLink::prepareStation();
+  WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  WiFi.setScanMethod(WIFI_FAST_SCAN);
+  const uint32_t began=millis();
+  while(WiFi.status()!=WL_CONNECTED && uint32_t(millis()-began)<20000 &&
+        DayLink::ms()<DayLink::stats.end && time(nullptr)<deadline)delay(50);
+  return WiFi.status()==WL_CONNECTED;
+}
+
 bool runDayDelivery(bool bench,time_t deadline) {
   deliveryLastSent=0;
   if(micRunning || sdMounted || logFile || !clockKnown || FORCE_WIFI_ONLY || Resilience::latched || !backupConfigured() || !clip || !requestActiveCpu())return false;
@@ -1411,31 +1463,70 @@ bool runDayDelivery(bool bench,time_t deadline) {
   if(!mounted){SD.end();delay(100);mounted=SD.begin(SD_CS,SPI,SD_SPI_HZ);}
   if(!mounted){SD.end();Resilience::record("DAY_DELIVERY_MOUNT_FAILED retry_pending=1");Serial.println("DAY_DELIVERY_MOUNT_FAILED");return false;}
   sdMounted=true;
-  DayDelivery::Totals totals;bool complete=false;
-  if(time(nullptr)>=deadline){totals.pending=true;totals.stop="cutoff";}
-  else if(Resilience::connect(WIFI_SSID,WIFI_PASSWORD)){
-    String clipUrl=String(BACKUP_BASE_URL)+"/clip",journalUrl=String(BACKUP_BASE_URL)+"/journal";
-    int32_t week=int32_t(time(nullptr)/(7*86400));bool audit=bench||deliveryAuditWeek!=week;
-    unsigned sent=0,triggered=0,routine=0,recovered=0;
-    do {
-      totals=DayDelivery::Totals{};
-      complete=DayDelivery::scan(clipUrl.c_str(),journalUrl.c_str(),BACKUP_TOKEN,(uint8_t*)clip,CLIP*RECORD_RATIO*sizeof(int16_t),deadline,bench ? 0 : DAY_DELIVERY_IDLE_SECONDS,bench,audit,totals);
-      sent+=totals.sent;triggered+=totals.triggeredSent;routine+=totals.routineSent;recovered+=totals.recovered;
-      // FAT directory iteration can miss entries after receipt files are written.
-      // If it was otherwise healthy and made new durable progress, rescan on
-      // this connection. No progress, a transport error, or cutoff stops it.
-    } while(!bench && !complete && totals.pending && !totals.failed && totals.sent
-            && !strcmp(totals.stop,"scan_finished") && time(nullptr)<deadline);
-    totals.sent=sent;totals.triggeredSent=triggered;totals.routineSent=routine;totals.recovered=recovered;
-    if(complete && !bench)deliveryAuditWeek=week;
-  }else{totals.pending=true;totals.failed++;totals.stop="wifi_connect_failed";}
+  DayLink::begin(deadline);
+  const auto savedSleep=WiFi.getSleep();
+  const int32_t week=int32_t(time(nullptr)/(7*86400));
+  const bool audit=bench || deliveryAuditWeek!=week;
+  String clipUrl=String(BACKUP_BASE_URL)+"/clip",journalUrl=String(BACKUP_BASE_URL)+"/journal";
+  DayDelivery::Totals totals;
+  unsigned sent=0,triggered=0,routine=0,recovered=0;
+  bool complete=false;
+  // One immediate fresh association per scheduled attempt. A second failure
+  // returns to the existing low-power schedule. Never loop on a bad network.
+  for(unsigned attempt=0;attempt<2;++attempt){
+    totals=DayDelivery::Totals{};
+    if(time(nullptr)>=deadline || DayLink::ms()>=DayLink::stats.end){
+      totals.pending=true;totals.stop="cutoff";break;
+    }
+    const uint64_t began=DayLink::ms();
+    const bool reuse=WiFi.status()==WL_CONNECTED;
+    const bool online=connectDelivery(deadline);
+    char detail[180];
+    snprintf(detail,sizeof(detail),"DAY_LINK bench=%d try=%u reuse=%d ms=%lu status=%d reason=%d rssi=%ld ch=%d",
+             bench,attempt+1,reuse,(unsigned long)(DayLink::ms()-began),int(WiFi.status()),DayLink::reason(),
+             online?(long)WiFi.RSSI():0L,online?int(WiFi.channel()):0);
+    Resilience::record(detail);
+    if(online){
+      WiFi.setSleep(false); // only for bulk delivery, never while recording
+      deliveryCheckpoint(attempt?"REJOIN":"START");
+      do {
+        totals=DayDelivery::Totals{};
+        complete=DayDelivery::scan(clipUrl.c_str(),journalUrl.c_str(),BACKUP_TOKEN,
+          (uint8_t*)clip,CLIP*RECORD_RATIO*sizeof(int16_t),deadline,
+          bench ? 0 : DAY_DELIVERY_IDLE_SECONDS,bench,audit,totals,reportDayProgress);
+        sent+=totals.sent;triggered+=totals.triggeredSent;
+        routine+=totals.routineSent;recovered+=totals.recovered;
+      } while(!bench && !complete && totals.pending && !totals.failed && totals.sent
+              && !strcmp(totals.stop,"scan_finished") && time(nullptr)<deadline);
+    }else{
+      totals.pending=true;totals.failed++;totals.stop="wifi_connect_failed";
+    }
+    if(complete || !DeliveryPlan::canRejoin(attempt,totals.stop,
+              int64_t(DayLink::stats.end)-int64_t(DayLink::ms())))break;
+    char retry[160];
+    snprintf(retry,sizeof(retry),"DAY_REJOIN_PENDING stop=%s sent=%u code=%d failed_bytes=%u err=%u reason=%d",
+             totals.stop,sent,DayLink::stats.error,DayLink::stats.failedBytes,DayLink::stats.errors,DayLink::reason());
+    Resilience::record(retry);
+    WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);delay(400);
+  }
+  if(complete && !bench)deliveryAuditWeek=week;
+  totals.sent=sent;totals.triggeredSent=triggered;totals.routineSent=routine;totals.recovered=recovered;
   SD.end();sdMounted=false;
   deliveryLastSent=totals.sent;
-  char msg[290];snprintf(msg,sizeof(msg),"DAY_DELIVERY_DONE bench=%d complete=%d folders=%u completed=%u sent=%u stop=%s failures=%u pending=%d checked=%u recovered=%u event=%u routine=%u",bench,complete,totals.folders,totals.done,totals.sent,totals.stop,totals.failed,totals.pending,totals.acked,totals.recovered,totals.triggeredSent,totals.routineSent);
+  const auto &v=DayLink::stats;
+  char msg[290];
+  snprintf(msg,sizeof(msg),"DAY_RESULT Bps=%u link_errors=%u code=%d sent_bytes=%u reason=%d rssi=%ld ch=%d elapsed_s=%lu",
+           DayLink::rate(),v.errors,v.error,v.failedBytes,DayLink::reason(),
+           WiFi.status()==WL_CONNECTED?(long)WiFi.RSSI():0L,
+           WiFi.status()==WL_CONNECTED?int(WiFi.channel()):0,(unsigned long)((DayLink::ms()-v.start)/1000));
+  Resilience::record(msg);
+  snprintf(msg,sizeof(msg),"DAY_DELIVERY_DONE bench=%d complete=%d folders=%u completed=%u sent=%u stop=%s failures=%u pending=%d checked=%u recovered=%u event=%u routine=%u",bench,complete,totals.folders,totals.done,totals.sent,totals.stop,totals.failed,totals.pending,totals.acked,totals.recovered,totals.triggeredSent,totals.routineSent);
   Resilience::record(msg);Serial.println(msg);
-  if(time(nullptr)<deadline && WiFi.status()==WL_CONNECTED && strcmp(totals.stop,"receiver_unavailable"))
+  if(time(nullptr)<deadline && WiFi.status()==WL_CONNECTED && DayLink::ms()<v.end)
     postJournalConnected();
+  WiFi.setSleep(savedSleep);
   WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);
+  DayLink::stats.active=false;
   return complete;
 }
 void deliveryTest(){
