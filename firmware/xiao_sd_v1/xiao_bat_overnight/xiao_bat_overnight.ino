@@ -90,7 +90,7 @@ constexpr bool FORCE_WIFI_ONLY = false;
 constexpr bool WIFI_BACKUP_HEALTHY_SD = false; // true restores immediate duplicate uploads
 constexpr bool ENABLE_DAY_BULK = true; // authenticated morning WAV delivery; SD retained
 constexpr bool ENABLE_WIFI_ACTIVITY_NOTICES = false; // optional live event metadata; adds connection gap
-constexpr uint32_t DAY_DELIVERY_RETRY_SECONDS = 900;
+// DeliveryPlan.h owns the daylight retry schedule.
 constexpr uint32_t DAY_DELIVERY_IDLE_SECONDS = 1800;
 constexpr uint32_t DELIVERY_DRAIN_SECONDS = 45; // margin for an in-flight request
 constexpr bool ENABLE_WIFI_FALLBACK = true;
@@ -587,7 +587,7 @@ void printStatus() {
   Serial.printf("INTEGRITY latched=%d journal_ready=%d backup_enabled=%d spi_hz=%u\n",Resilience::latched,Resilience::ready,strlen(BACKUP_BASE_URL)>0,unsigned(SD_SPI_HZ));
   Serial.printf("DAY_DELIVERY enabled=%d live_wifi_activity=%d next_epoch=%lld morning_sync_pending=%d\n",ENABLE_DAY_BULK,ENABLE_WIFI_ACTIVITY_NOTICES,(long long)deliveryNextEpoch,morningSyncPending);
   Serial.printf("V1_TIMING retry_streak=%u retry_base_s=%u max_retry_s=%u guard_s=%u drain_s=%u folder_limit=%u\n",
-    unsigned(deliveryNoProgress),unsigned(DAY_DELIVERY_RETRY_SECONDS),unsigned(DeliveryPlan::retrySeconds(5,DAY_DELIVERY_RETRY_SECONDS)),
+    unsigned(deliveryNoProgress),unsigned(DeliveryPlan::retrySeconds(0)),unsigned(DeliveryPlan::retrySeconds(255)),
     unsigned(PRE_NIGHT_WAKE_SECONDS),unsigned(DELIVERY_DRAIN_SECONDS),unsigned(DeliveryPlan::NIGHT_FOLDER_CLIPS));
   Serial.println("Commands while idle: s=status l=journal w=send journal c=10s capture test t=storage test b=90s full-stack test u=upload bench WAVs R=clear SD latch");
 }
@@ -1386,7 +1386,7 @@ void loop() {
     if(WiFi.getMode()!=WIFI_OFF){WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);}
     now=time(nullptr);
     if(complete || deliveryLastSent)deliveryNoProgress=0;else if(deliveryNoProgress<255)deliveryNoProgress++;
-    deliveryNextEpoch=DeliveryPlan::nextAttempt(now,cutoff,complete,deliveryNoProgress,DAY_DELIVERY_RETRY_SECONDS);
+    deliveryNextEpoch=DeliveryPlan::nextAttempt(now,cutoff,complete,deliveryNoProgress);
     if(Serial)Serial.printf("DAY_RETRY complete=%d stalled=%u next_epoch=%lld cutoff_epoch=%lld\n",
         complete,unsigned(deliveryNoProgress),(long long)deliveryNextEpoch,(long long)cutoff);
     if(!nightWindow(now,start,end))return;

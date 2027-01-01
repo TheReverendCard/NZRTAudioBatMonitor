@@ -27,7 +27,7 @@ assert s.count('DayLink::prepareStation();')==2 and 'DayLink::apTag()' in s
 assert 'DayLink::stats.active' in h and 'DayLink::post(' in h
 assert 'XiaoSD-1.0.14' in (f/'DayLink.h').read_text()
 assert 'XiaoSD-1.0.14' in h and 'Xiao SD v1.0.14 STATUS' in s
-assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DAY_DELIVERY_RETRY_SECONDS' in s
+assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DeliveryPlan::retrySeconds(0)' in s and 'DeliveryPlan::retrySeconds(255)' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
 assert 'DayDelivery::writeMeta(path,deliveryMeta)' in s

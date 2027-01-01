@@ -5,16 +5,17 @@
 #include <cstdlib>
 #include <cstring>
 namespace DeliveryPlan {
-// Keep the first two retries short. A sleeping laptop should get another
-// chance that same day, without waking the Wi-Fi radio every 15 minutes.
-inline uint32_t retrySeconds(unsigned stalled, uint32_t base) {
-  unsigned shift = stalled<3 ? 0 : (stalled<5 ? stalled-2 : 3);
-  return base << shift;
+// A productive but incomplete pass or the first pass without a receipt
+// gets another chance in two minutes. Bound futile wakeups to twice hourly.
+constexpr uint32_t RETRY_SECONDS[] = {120,120,300,600,900,1800};
+inline uint32_t retrySeconds(unsigned stalled) {
+  constexpr unsigned last=sizeof(RETRY_SECONDS)/sizeof(RETRY_SECONDS[0])-1;
+  return RETRY_SECONDS[stalled<last?stalled:last];
 }
 inline int64_t nextAttempt(int64_t now, int64_t cutoff, bool complete,
-                           unsigned stalled, uint32_t base) {
+                           unsigned stalled) {
   if(complete) return now+86400;
-  const int64_t next=now+retrySeconds(stalled,base);
+  const int64_t next=now+retrySeconds(stalled);
   return next<cutoff ? next : now+86400; // sunrise resets pending work
 }
 // An isolated bad file (409, malformed ACK, etc.) must not prevent the

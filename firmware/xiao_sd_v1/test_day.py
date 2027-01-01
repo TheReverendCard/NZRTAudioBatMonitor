@@ -225,17 +225,25 @@ int main(){
  puts("PASS 761 simulated WAVs, 43 previous receipts, bounded reconnect, independent activity repair");
  const int64_t sunrise=1800000000, start=sunrise+14*3600, stop=start-345;
  int64_t clock=sunrise;
- const int minutes[]={15,15,30,60,120,120};
+ const int minutes[]={2,5,10,15,30,30};
  for(unsigned i=0;i<6;i++){
-   auto retry=DeliveryPlan::nextAttempt(clock,stop,false,i+1,900);
+   auto retry=DeliveryPlan::nextAttempt(clock,stop,false,i+1);
    assert(retry-clock==60*minutes[i]);
    assert(RecorderSleep::wakeAt(clock,start,0,retry,300)==retry);
    clock=retry;
  }
- assert(clock==sunrise+6*3600); // laptop can come back at midday
- assert(DeliveryPlan::nextAttempt(clock,stop,false,0,900)==clock+900);
- assert(DeliveryPlan::nextAttempt(clock,stop,true,0,900)==clock+86400);
- assert(DeliveryPlan::nextAttempt(stop-900,stop,false,1,900)>start);
+ assert(clock==sunrise+92*60);
+ assert(DeliveryPlan::retrySeconds(255)==1800);
+ for(unsigned i=0;i<256;++i){
+   int64_t delay=DeliveryPlan::retrySeconds(i);
+   assert(delay>=120 && delay<=1800);
+   assert(DeliveryPlan::nextAttempt(stop-delay,stop,false,i)>start);
+   assert(DeliveryPlan::nextAttempt(stop-delay-1,stop,false,i)==stop-1);
+ }
+ puts("PASS 2, 5, 10, 15, 30 minute backoff, 255 stalls, progress reset and solar cutoff");
+ assert(DeliveryPlan::nextAttempt(clock,stop,false,0)==clock+120);
+ assert(DeliveryPlan::nextAttempt(clock,stop,true,0)==clock+86400);
+ assert(DeliveryPlan::nextAttempt(stop-120,stop,false,1)>start);
  assert(RecorderSleep::wakeAt(stop-60,start,0,stop+86400,300)==start-300);
  assert(RecorderClock::guardSync(start-300,start,300,0,start-36000,false));
  assert(RecorderClock::guardSync(start-300,start,300,0,start-43841,true));
