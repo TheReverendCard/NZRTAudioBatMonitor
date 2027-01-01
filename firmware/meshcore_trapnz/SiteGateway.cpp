@@ -498,6 +498,11 @@ void trapGatewayBegin() {
   ReadResult result=loadItem("cfg",cfg);
 #ifdef SITE_R8
   line::loadIncident();
+#ifdef SITE_R12
+  // This upgrade is for an existing shared gateway. Do not generate keys or
+  // provision a new identity on a trial whose persistent state is missing.
+  if (r12boot::pending() && (result!=GOOD || line::pristine())) return;
+#endif
   // Never provision a blank gateway or rotate keys over a live/partial store.
   if (!line::pristine() && (result!=GOOD || loadItem("ap",otaKey)!=GOOD ||
       loadItem("upload",uploadKey)!=GOOD)) {

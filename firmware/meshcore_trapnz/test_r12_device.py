@@ -12,6 +12,30 @@ import gateway_health
 import test_r8_device as harnesses
 
 EXTRA = r"""
+  else if (step=="bounds") {
+    memset(line::policy.name,'x',24);
+    line::policy.name[24]=0;
+    line::policy.interval=86400;
+    assert(line::policy.valid());
+    line::work.kind=line::JOB_HEALTH;
+    line::battery.state=r8::P_CRITICAL;
+    line::mv=65535;
+    line::radioSnapshot.heard(0,-160,-32);
+    line::radioSnapshot.noise=-160;
+    line::fault=true;
+    line::incident.queued=8192;
+    line::incident.op=line::Op::nvsWrite;
+    failures=diag.boots=diag.rx=diag.tx=diag.freeFs=diag.minHeap=UINT32_MAX;
+    diag.reset=diag.wifiFail=255;
+    lastResult=-32768;
+    diag.signal=-127;
+    diag.temp=-100;
+    char body[769]={};
+    assert(line::prepareJob(body,sizeof body));
+    std::cout<<body<<'\n';
+    char tiny[300]={};
+    assert(!line::prepareJob(tiny,sizeof tiny));
+  }
   else if (step=="controls") {
     assert(admin("rx wifi").find("wifi=idle")!=string::npos);
     assert(admin("rx line priority").find("bat=0 sprung=0 routine=30")!=string::npos);
@@ -67,6 +91,8 @@ void sitePacketTotals(uint32_t &rx,uint32_t &tx) { rx=123; tx=41; }
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("g++"), "Linux gateway harness")
 class R12DeviceTest(unittest.TestCase):
+    check_outage = harnesses.R8DeviceTest.check_outage
+
     def test_fallback_and_fault(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -101,14 +127,28 @@ class R12DeviceTest(unittest.TestCase):
                         path.unlink()
                     (folder / "temporary-line8.bin").unlink()
             self.assertEqual((health["lora_rx"], health["lora_tx"]), (123, 41))
+            # Exercise interrupted writes, corrupt markers, duplicate HTTPS
+            # receipts, hold recovery and mixed old/new station snapshots on r12.
+            def reboot(step, cwd, expected=0):
+                proc = subprocess.run([str(folder / "r12"), step], cwd=cwd, stdout=subprocess.PIPE,
+                                      text=True, timeout=60)
+                self.assertEqual(proc.returncode, expected, step)
+                return [json.loads(line) for line in proc.stdout.splitlines()]
+
+            harnesses.R8DeviceTest.check_contiguous(self, folder, reboot)
+            largest, = boot("r12", "bounds")
+            self.assertEqual((largest["sensor_id"], largest["boots"]), ("x" * 24, 4294967295))
+            self.assertEqual((largest["temp_c10"], largest["wifi_dbm"]), (-100, -127))
+            self.assertEqual(largest["queued"], 8192)
+            print("Max counter fixture bytes", len(json.dumps(largest, separators=(",", ":"))))
             fault, = boot("r12", "controls")
             self.assertEqual((fault["fault"], fault["queued"]), ("other", 3))
-            for message in (health, fault):
+            for message in (largest, health, fault):
                 self.assertLessEqual(len(json.dumps(message, separators=(",", ":"))), 768)
                 with tempfile.TemporaryDirectory() as temp:
                     db = Path(temp) / "health.sqlite3"
                     db.touch()
-                    opts = gateway_health.settings({"id": "r1"})
+                    opts = gateway_health.settings({"id": message["sensor_id"]})
                     gateway_health.prepare(db, opts)
                     self.assertEqual(gateway_health.save(db, opts, message, message["sequence"])[0], 201)
             self.assertEqual(boot("r12", "preferences"), [])

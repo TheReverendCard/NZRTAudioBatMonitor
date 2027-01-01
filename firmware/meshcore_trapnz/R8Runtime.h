@@ -409,7 +409,13 @@ bool restore() {
   Holds bitmap={};
   TrialRecord original={};
   if (!originalTrial(a.source,original) || presence(DraftFile)!=0 || loadItem("line8held",bitmap)!=GOOD ||
-      !medium.openExisting(Pool::bytes) || !pool.mount() ||
+      !medium.openExisting(Pool::bytes) ||
+#ifdef SITE_R12
+      // A trial never replays an incomplete transaction. Let the confirmed
+      // application recover its own redo before attempting the update again.
+      (r12boot::pending() && medium.marker()) ||
+#endif
+      !pool.mount() ||
       (trialMode && !pool.retainsImport(original.data))) return stopLine();
   for (unsigned i=0;i<MaxStations;++i) held[i]=(bitmap[i/8]&(1u<<(i%8)))!=0;
   ReadResult settings=loadItem("line8cfg",policy);

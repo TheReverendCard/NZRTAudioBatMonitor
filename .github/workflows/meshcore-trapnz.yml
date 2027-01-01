@@ -66,13 +66,13 @@ jobs:
           node browser/test-capacity.mjs
           c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_r12_boot.cpp -o /tmp/r12-boot && /tmp/r12-boot
           c++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=undefined test_r12_wifi.cpp -o /tmp/r12-wifi && /tmp/r12-wifi
-          python -B -m unittest -v test_receiver test_provision test_field_overlay test_device test_bat_receiver test_bat_pull test_bat_mqtt test_bat_broker test_tank_history test_mixed_receiver test_r8_device test_gateway_health_ext test_r12_device test_r12_health
+          python -B -m unittest -v test_receiver test_provision test_field_overlay test_device test_bat_receiver test_bat_pull test_bat_mqtt test_bat_broker test_tank_history test_mixed_receiver test_r8_device test_gateway_health_ext test_r12_device test_r12_health test_assignment_history
       - name: Package optional notification tools independently of radio firmware
         run: |
           docker compose version
           BAT_CONFIG_DIR=/tmp/bat-private BAT_DATA_DIR=/tmp/bat-data docker compose -f compose.bat.yaml config -q
           mkdir -p /tmp/notifications
-          cp bat_receiver.py receiver.py bat_pull.py bat_mqtt.py gateway_health.py tank_history.py bat.*.example.json TANK_HISTORY.md MQTT_DELIVERY.md R8_BENCH.md Dockerfile.bat Dockerfile.bat.dockerignore compose.bat.yaml BAT_ACTIVITY.md /tmp/notifications/
+          cp assignment_history.py bat_receiver.py receiver.py bat_pull.py bat_mqtt.py gateway_health.py tank_history.py bat.*.example.json TANK_HISTORY.md MQTT_DELIVERY.md R8_BENCH.md Dockerfile.bat Dockerfile.bat.dockerignore compose.bat.yaml BAT_ACTIVITY.md /tmp/notifications/
           cd /tmp/notifications
           echo "$GITHUB_SHA" > SOURCE.txt
           sha256sum * > SHA256SUMS
