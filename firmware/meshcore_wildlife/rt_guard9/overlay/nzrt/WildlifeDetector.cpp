@@ -344,6 +344,9 @@ void finishWindow() {
      if(measureScore)scoreUs+=uint32_t(esp_timer_get_time())-start;
 #endif
    }
+   #ifndef NZRT_HOST_TEST
+   WildlifeML::passTick(currentRun,clockOrigin+t, active && scorer().recentTrain());
+#endif
    if(active && !hot && t-lastOn>=200) finishEvent(0);
    // Bounded bouts prevent continuous noise withholding the event forever.
    if(active && t-firstOn>=10000) finishEvent(3);

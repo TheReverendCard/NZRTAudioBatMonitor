@@ -127,6 +127,15 @@ public:
       spectrum(pcm+offset);
     }
   }
+  // Only completed short pulses, a plausible inter-pulse gap, narrowband
+  // dominance and recent voice may extend capture. No FFT or model re-run.
+  // This is early pulse evidence, not the later neural alert score.
+  bool recentTrain() const {
+    return f.short_pulses>=2 && f.good_gaps>0 && f.pulses>0 &&
+      f.short_pulses*2>=f.pulses && f.voiced_frames>0 &&
+      f.narrow_frames*3>=f.voiced_frames*2 && f.pulse_max_ms<=20.0f &&
+      f.harmonic_frames*2<f.narrow_frames && frame-lastVoice<=225;
+  }
   Features finish(float peak) {
     endPulse();
     f.pulse_mean_ms=f.pulses?pulseSum/f.pulses:0;

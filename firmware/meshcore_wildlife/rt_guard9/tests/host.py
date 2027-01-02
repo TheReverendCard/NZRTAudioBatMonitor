@@ -44,6 +44,8 @@ def run(compiler, folder):
         test.write_bytes((mock/'host.cc.in').read_bytes())
         exe = compile_test(compiler, work, 'mic', [test, uac/'USBAudioCard.cpp'], [mock,uac])
         subprocess.run([str(exe)],cwd=work,check=True)
+        exe = compile_test(compiler, work, 'pass15', [ROOT/'tests/pass15.cpp'], [nz])
+        subprocess.run([str(exe)],cwd=work,check=True)
     clock_host.run(nz/'WildlifeTime.cpp', nz/'WildlifeTime.h', compiler)
     subprocess.run([sys.executable, '-B', str(ROOT/'tests/journal_host.py'), '--compiler', compiler], check=True)
     reference = ROOT.parent/'rt_guard8u'/'overlay/nzrt'

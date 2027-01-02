@@ -1,3 +1,13 @@
+# V2 GUARD9 PASS15 continuation bench candidate (not installed)
+
+Separate experiment; ordinary detection, two-second scoring and upload/notification thresholds remain unchanged. Continuation captures use the existing slots, clip upload transport and existing overlapping receiver-join mechanism (synthetic IDs and exact overlap still require integration verification). No long WAV allocation. In the nominal schedule nine two-second chunks at 1.62-second intervals span 14.96 seconds; rollover resets the on-device ordinal for a new logical interval while retaining overlap. This is not a single 15-second on-device WAV. Only recent completed short pulse trains with plausible gaps, narrowband dominance and low harmonic evidence qualify. This inexpensive early rule is not proof of bat identity, nor the later V3 classifier. If fewer than two slots are free, continuation declines and records pressure instead of starving original capture; this is a deliberately bounded loss risk under congestion. Regular captures remain eligible as before. No audio from a skipped interval can be reconstructed. Every continuation is independently scored; a rejected or expired chunk can leave a hole even when capture is continuous. No single-file or gapless receiver delivery is claimed. PASS15_CHUNK records parent, ordinal, pressure, actual sample count and start uptime. Separate sequence namespace 0x40000001..0x7fffffff avoids collision with ordinary triggers and load tests. `NZRT PASS15` status counts continuations, pressure refusals and rollovers.
+
+## Bench gate before deployment
+
+Use spare ESP32-S3 hardware, existing verified receiver and known 192 kHz replay: silence/rain/insect noise (no unnecessary continuation), short bat train, repeated bat pulses across boundaries, sustained >15 seconds including rollover, slow and blocked Wi-Fi, ordinary unrelated weak triggers during pressure. Confirm PCM overlap sample-for-sample, no listening gaps, no hidden lost intervals, correct log counts and unchanged GUARD9 scoring and alert thresholds. Test complete receiver import including synthetic IDs before field use. No field upload or flash performed by this branch. The original V3 PASS15 used SD storage; V2 cannot guarantee arbitrary continuous capture during Wi-Fi outage.
+
+## GUARD9 baseline documentation (historical)
+
 # V2 GUARD9 firmware candidate
 
 **2 January 2027**  A site-configured build of `NZRT-J6-GUARD-9` is installed on V2.  This source snapshot and its tests use [GUARD8U](../rt_guard8u/) as the reference.  The build uses the same detector sensitivity, score thresholds and 192 kHz USB microphone profile.

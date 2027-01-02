@@ -23,14 +23,14 @@
   "overlay/nzrt/V3Scorer.h": "4de6bb8a3962ca9fed9aafaa045492b3b2da4f6ec8d233eb13c25c09ba1d2d6f",
   "overlay/nzrt/WildlifeDay.cpp": "141d85799d24b36ef21534a032eda4b173f1652a2ecafae994f964f0d0decab6",
   "overlay/nzrt/WildlifeDay.h": "d0deb81b752402fc97f96482eaf075f80aa45cef5760ebdbab4cf784ae9d18a5",
-  "overlay/nzrt/WildlifeDetector.cpp": "6274e9aa3abda421649731b4e033e7029f7578237d5263cf3e5e026754b65b2e",
+  "overlay/nzrt/WildlifeDetector.cpp": "67edb037ba987615d0d6f70aab17a973d5b9ef8c3c1f7362eac4e7e22592adfe",
   "overlay/nzrt/WildlifeDetector.h": "ca7e214ade10a23014c1997b262e115d6b4e47c074119824d43ad9078cfe4d15",
   "overlay/nzrt/WildlifeJournal.h": "9a3846a6227d7d3722c40fd3bcf0ea81b9e552e5c500333c30585eb88b39e20a",
-  "overlay/nzrt/WildlifeML.cpp": "016c4041d0ea1d5fed8657ed611f2753bddc1575cf7c993b73a915664df02481",
-  "overlay/nzrt/WildlifeML.h": "8d1d73a5fdd14ee96b06592682d0a351460b432d89eb4374bba145ff24f7769e",
+  "overlay/nzrt/WildlifeML.cpp": "0b41fb8b43d0e9fff38249186f495ceceb842f02b1e48a1ac015d96cffd0bf71",
+  "overlay/nzrt/WildlifeML.h": "037ee9d69f932f6527b01ddc771fba557d5b5cd96824c7996e119e316c58545c",
   "overlay/nzrt/WildlifeMic.cpp": "631eb8e9efb43d7e8756af87bcad21c1f8522a17037cfca3ba4dbe36be149099",
   "overlay/nzrt/WildlifeMic.h": "565b8b2520e1291b2a64fb9af78c9d0addc033add1f9632b45c2ee27c45c02b7",
-  "overlay/nzrt/WildlifeScoring.h": "5df033211dc6c749f2d02f2636d01c9d54c9d4da752dd256d1b6de26eb0d119b",
+  "overlay/nzrt/WildlifeScoring.h": "538fc13e19370c3cb71a99947abb4525cef0d0db38c30a385a0048631ad8076c",
   "overlay/nzrt/WildlifeTime.cpp": "b573210437e4a2084af8a7cf1e07f586610197a8937271722faa04689ae5c2d6",
   "overlay/nzrt/WildlifeTime.h": "52afbcf818fcf06485ff0be671e40682b29cd558954a921b1c7f80fa81d9432d",
   "overlay/nzrt/WildlifeUpload.h": "172b35afb67c5a8c5c88a87ec5a70890d9a2175af805c70a934e8051a3cf6d7c",
@@ -42,5 +42,6 @@
   "overlay/nzrt/usb/USBAudioCardDescriptors.h": "1ee9a8f729aed6a02b653be96af634af9e4771076d81e8f615dc3831107c89aa",
   "overlay/nzrt/usb/v2_dcd_dwc2.c": "640fce392ff613cd4ac0da44196374f513ec7c955d3cffb1e1b6f10712428bd3",
   "overlay/nzrt/wav_mlp_model_parameters.h": "f65bc3241cdba3de4855515ce8ac7ec36670248934057437025e28760e2e8e13",
-  "overlay/platformio.local.ini": "c6f7b2c21036113b7ca059c308eb50e06220fcdeedc96822f59385989682cae0"
+  "overlay/platformio.local.ini": "88b2e3485ee563064e0aeb4ae87fec31239fc52ac283ea73532b88d2f7825b74",
+  "overlay/nzrt/PassContinuation.h": "caacfa454cb067e10ea7f6366a8916ee9e08ba8acb861283b35f08e515137436"
 }

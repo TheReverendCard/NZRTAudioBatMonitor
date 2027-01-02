@@ -1,6 +1,7 @@
 #include "GuardSignals.h"
 #include "RTClipLease.h"
 #include "WildlifeML.h"
+#include "PassContinuation.h"
 #include "WildlifeMic.h"
 #include "WildlifeDetector.h"
 #include "WildlifeTime.h"
@@ -53,6 +54,7 @@ struct Clip {
  bool shadowValid=false;
  const char* shadowReason="unavailable"; uint32_t shadowUs=0;
  tiers::Span span;                     // DSP publishes at READY
+ unsigned passOrdinal=0; uint32_t continuationParent=0; bool passQueued=false,passPressure=false;
  bool hold=false, fallback=false;      // main-loop only
 };
 // One independent diagnostic buffer. Only the DSP writes PCM, and the main
@@ -83,6 +85,10 @@ std::atomic<bool> inferenceEnabled{true},loadRequest{false};
  char loadPhase[16]="none";
  void loadStop();
  constexpr size_t CLIP_SLOTS=5;
+ RtPass::Policy passPolicy;
+ uint32_t continuationSeq=0x40000000UL;
+ std::atomic<uint32_t> continuationCount{0}, continuationPressure{0}, continuationRollover{0};
+ bool continuationAdmission=false; unsigned continuationOrdinal=0; uint32_t continuationParent=0;
  Clip clips[CLIP_SLOTS];int16_t* ring=nullptr;size_t ringAt=0,ringN=0;
 float* hotWorkspace=nullptr;
 uint8_t* transferBuffer=nullptr;
@@ -461,7 +467,7 @@ bool upload(Clip& c) {
  if(!diagnostic)http.addHeader("X-Pass-Policy",(c.passCfg&16)?"assist":"selected");
  if(!diagnostic)http.addHeader("X-First-Pass",WildlifeDetector::passName(c.passCfg&3));
  if(c.rawBench || c.equipmentTest)http.addHeader("X-Test-Source","bench_candidate");
- http.addHeader("X-Firmware","NZRT-J6-GUARD-9");http.addHeader("X-Model",modelHash);
+ http.addHeader("X-Firmware","NZRT-J6-GUARD-9-PASS15");http.addHeader("X-Model",modelHash);
  uint32_t transferStart=millis();int code=http.POST((uint8_t*)body,bodyBytes);bool ok=code==200&&http.getString()==String("OK ")+hash;
  char transferLog[384];snprintf(transferLog,sizeof(transferLog),"NZRT HTTP session=%08lx run=%lu route=%s seq=%lu code=%d ack_match=%d deadline=%u elapsed_ms=%lu send_calls=%lu blocked_calls=%lu sent_bytes=%lu rssi=%d",(unsigned long)session,(unsigned long)c.run,route,(unsigned long)c.seq,code,ok,unsigned(client.timedOut()),(unsigned long)(millis()-transferStart),(unsigned long)client.sendCalls,(unsigned long)client.blockedCalls,(unsigned long)client.bytesSent,int(WiFi.RSSI()));note(transferLog);
  http.end();return ok;
@@ -564,7 +570,7 @@ void trigger(uint32_t run,uint32_t seq,uint32_t at) {
  if(ringN<PRE){++shortHistory;triggerReason="short_history";return;}
  // Only the DSP task fills these slots. flushPcm above publishes READY
  // before this scan when the last sample of the parent clip has arrived.
- if (!loadInject && wavEnabled.load() && !benchRaw.load()) {
+ if (!continuationAdmission && !loadInject && wavEnabled.load() && !benchRaw.load()) {
   for (const auto& parent : clips) {
    if (parent.state.load() != FILLING) continue;
    if (parent.run != run || !parent.valid || !parent.wav || parent.rawBench) continue;
@@ -582,6 +588,7 @@ void trigger(uint32_t run,uint32_t seq,uint32_t at) {
   requestedClipSeq = seq;
   triggerReason=wavEnabled.load()?"armed":"score_only";
   c.loadProbe=loadInject;
+   c.passOrdinal=continuationAdmission?continuationOrdinal:1; c.continuationParent=continuationAdmission?continuationParent:0; c.passQueued=false;c.passPressure=false;
   // Exercise the ordinary upload route on alternate forced probes as well.
   // Both routes retain equipment-test labels and the same capture/scoring work.
   c.equipmentTest=loadActive.load() && (!loadInject || !(seq&1u));
@@ -592,7 +599,45 @@ void trigger(uint32_t run,uint32_t seq,uint32_t at) {
   size_t first=PRE-ringAt;memcpy(c.pcm,ring+ringAt,first*2);memcpy(c.pcm+first,ring,ringAt*2);return;}
  triggerReason="busy";++skipped;
 }
-void gap(){if(!enabled.load())return;flushPcm();spans.gap();pcmCount=0;ringAt=ringN=0;++gaps;for(auto& c:clips)if(c.state.load()==FILLING){c.valid=false;c.state.store(READY);}}
+void passTick(uint32_t run,uint32_t at,bool credible){
+#ifndef NZRT_PASS15_CANDIDATE
+  (void)run;(void)at;(void)credible;return;
+#else
+  if(!enabled.load()||!wavEnabled.load()||benchRaw.load()||loadActive.load()||preparing.load()||stage.load()!=Normal)return;
+  passPolicy.evidence(at,credible);
+  if(!passPolicy.fresh(at))return;
+  flushPcm();
+  unsigned free=0;Clip* parent=nullptr;
+  for(auto& c:clips){
+    auto state=c.state.load();
+    if(state==FREE)++free;
+    if(state==FILLING && c.run==run && c.valid && c.wav && c.passOrdinal &&
+       !c.passQueued && (!parent || uint32_t(at-c.trigger)<uint32_t(at-parent->trigger))) parent=&c;
+  }
+  if(!parent)return;
+  uint32_t age=at-parent->trigger;
+  if(age<RtPass::strideMs || age>RtPass::latestMs)return;
+  if(!passPolicy.eligible(at,age,free,parent->passOrdinal)){
+    if(!parent->passPressure){parent->passPressure=true;++continuationPressure;}
+    return;
+  }
+  // Original detector identities remain untouched. Reserve a disjoint sequence
+  // namespace solely for continuation chunks; ordinary trigger metadata still
+  // references the actual clip that covers each onset.
+  if(continuationSeq>=0x7fffffffUL)return;
+  unsigned ordinal=passPolicy.next(parent->passOrdinal);
+  uint32_t saved=requestedClipSeq; const char* reason=triggerReason;
+  continuationAdmission=true; continuationOrdinal=ordinal; continuationParent=parent->seq;
+  trigger(run,++continuationSeq,at);
+  continuationAdmission=false;
+  if(requestedClipSeq==continuationSeq){
+    parent->passQueued=true;++continuationCount;
+    if(ordinal==1)++continuationRollover;
+  }else if(!parent->passPressure){parent->passPressure=true;++continuationPressure;}
+  requestedClipSeq=saved;triggerReason=reason;
+#endif
+}
+void gap(){passPolicy.gap();if(!enabled.load())return;flushPcm();spans.gap();pcmCount=0;ringAt=ringN=0;++gaps;for(auto& c:clips)if(c.state.load()==FILLING){c.valid=false;c.state.store(READY);}}
 // Called once per PDM block. Returning a destination avoids a per-sample atomic load.
 int16_t* testBlock(uint32_t endMs,size_t count,size_t& writable){
  ScanState expected=scanState.load();
@@ -757,6 +802,12 @@ void tick(){
  for(auto& c:clips){
   if(c.state.load()==READY){
    c.captureComplete=c.valid && c.n==TOTAL;
+   if(c.continuationParent || c.passPressure){
+     char passLine[250];snprintf(passLine,sizeof(passLine),
+      "NZRT PASS15_CHUNK session=%08lx run=%lu seq=%lu parent=%lu ordinal=%u pressure=%u start_uptime_ms=%lu samples=%lu complete=%u",
+      (unsigned long)session,(unsigned long)c.run,(unsigned long)c.seq,(unsigned long)c.continuationParent,c.passOrdinal,unsigned(c.passPressure),(unsigned long)c.start,(unsigned long)c.n,unsigned(c.captureComplete));
+     note(passLine);
+   }
    c.queuedUs=uint32_t(esp_timer_get_time());
    c.queued=millis();c.retryAt=c.queued;c.us=c.featureUs=c.modelUs=c.waitUs=c.chunkUs=0;c.probability=NAN;c.profile={};
    c.threshold=model->threshold;
@@ -828,7 +879,7 @@ void tick(){
  }
  serviceAlerts();
 }
-void status(Print& out){memoryStatus(out);tierStatus(out);char work[512];controlStatus(work,sizeof(work));out.println(work);char pass[448];WildlifeDetector::passStatus(pass,sizeof(pass));out.println(pass);char b[512];snprintf(b,sizeof(b),"NZRT ML_STATUS enabled=%u model=%s mode=%s wav=%s completed=%lu skipped_busy=%lu short_history=%lu gaps=%lu wav_ack=%lu wav_failed=%lu network_failures=%lu model_pending=%u psram_bytes=%lu",
+void status(Print& out){out.printf("NZRT PASS15 continued=%lu pressure=%lu rollover=%lu\n",(unsigned long)continuationCount.load(),(unsigned long)continuationPressure.load(),(unsigned long)continuationRollover.load());memoryStatus(out);tierStatus(out);char work[512];controlStatus(work,sizeof(work));out.println(work);char pass[448];WildlifeDetector::passStatus(pass,sizeof(pass));out.println(pass);char b[512];snprintf(b,sizeof(b),"NZRT ML_STATUS enabled=%u model=%s mode=%s wav=%s completed=%lu skipped_busy=%lu short_history=%lu gaps=%lu wav_ack=%lu wav_failed=%lu network_failures=%lu model_pending=%u psram_bytes=%lu",
  unsigned(enabled.load()),modelHash,activeMode.load()?"active":"shadow",wavEnabled.load()?"on":"off",(unsigned long)completed.load(),(unsigned long)skipped.load(),(unsigned long)shortHistory.load(),(unsigned long)gaps.load(),(unsigned long)acked,(unsigned long)failed,(unsigned long)networkFailures,unsigned(fetchHash[0]!=0), (unsigned long)(PRE*2+TOTAL*2*CLIP_SLOTS+RTFeatures::WORK_FLOATS*4+sizeof(RTModel::Model)));out.println(b);}
 bool command(const char* line){
  if(RtWatch::sig().forceLegacy.load())return false;

@@ -1,0 +1,25 @@
+name: V2 PASS15 candidate
+on:
+  push:
+    branches: [candidate/v2-pass15]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: python3 firmware/meshcore_wildlife/rt_guard9/tests/host.py --compiler c++
+  esp32:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: pipx install platformio
+      - run: |
+          git clone https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore
+          cp firmware/meshcore_wildlife/rt_guard9/V2Local.example.h /tmp/V2Local.h
+          python3 firmware/meshcore_wildlife/rt_guard9/prepare.py /tmp/meshcore /tmp/V2Local.h /tmp/rt-pass15
+          cd /tmp/rt-pass15
+          pio run -e NZRT_Xiao_S3_WIO_wildlife_repeater
