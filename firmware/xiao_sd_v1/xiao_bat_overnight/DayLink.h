@@ -104,7 +104,7 @@ struct StreamIO {
 // or redirect is permitted in a timed POST. Preserve the existing wire format.
 inline DayTransport::Result request(const char *url,const char *token,const char *name,
   const uint8_t *data,size_t n,uint32_t hash,bool valid,int64_t utc,uint32_t rateHz,
-  bool clip,uint64_t until,const std::atomic<bool> *cancel=nullptr){
+  bool clip,uint64_t until,const std::atomic<bool> *cancel=nullptr,bool live=false){
   DayTransport::Result bad;
   if(ms()>=until)return bad;
   if(WiFi.status()!=WL_CONNECTED){bad.code=DayTransport::LINK;return bad;}
@@ -133,9 +133,9 @@ inline DayTransport::Result request(const char *url,const char *token,const char
     "POST %s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n"
     "Authorization: Bearer %s\r\nContent-Length: %u\r\n"
     "X-Name: %s\r\nX-FNV1a: %08lx\r\nX-Capture-Valid: %d\r\n"
-    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.16\r\n"
-    "X-Sample-Rate: %u\r\n\r\n",path,server,unsigned(io.port),token,unsigned(n),
-    name,(unsigned long)hash,int(valid),(long long)utc,unsigned(rateHz));
+    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.17\r\n"
+    "X-Sample-Rate: %u\r\nX-Live: %d\r\n\r\n",path,server,unsigned(io.port),token,unsigned(n),
+    name,(unsigned long)hash,int(valid),(long long)utc,unsigned(rateHz),int(live && clip && valid));
   if(h<0 || h>=int(sizeof(headers)))return bad;
   DayTransport::Result r=DayTransport::exchange(io,headers,data,n,ack,until);
   io.client.stop();

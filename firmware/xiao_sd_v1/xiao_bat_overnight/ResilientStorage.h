@@ -20,7 +20,7 @@ namespace Resilience {
 static Preferences prefs;
 static bool ready=false, latched=false;
 static uint32_t sequence=0;
-// All storage operations are serialized on the recorder loop task.
+// All storage operations are serialized by the current storage owner.
 // Shared internal-RAM scratch avoids nested 4KB buffers on its small stack.
 static uint8_t ioScratch[4096];
 static char lastSaved[208]={};
@@ -70,10 +70,10 @@ inline void fault(const char *op,const char *path,uint32_t offset=0) {
     record(b);Serial.println(b);
   }
 }
-inline bool recover() {
-  // Deliberate serial command only, after card inspection/replacement.
+inline bool recover(bool verified=false) {
+  // Explicit reset, or a successful exclusive write, remount and compare.
   if(!ready || prefs.putBool("fault",false)!=1)return false;
-  latched=false;record("MANUAL_RECOVERY_REQUEST");return true;
+  latched=false;lastSaved[0]=0;record(verified?"SD_AUTO_PROBE_OK":"MANUAL_RECOVERY_REQUEST");return true;
 }
 inline bool writeAll(int fd,const uint8_t *p,size_t n,SDTrace::Stage stage=SDTrace::LOG_WRITE,uint32_t offset=0) {
   while(n){ssize_t k=SDTrace::op(stage,offset,[&](){return ::write(fd,p,n);},true,true);if(k<0 && errno==EINTR)continue;if(k<=0)return false;p+=k;n-=k;offset+=k;}return true;
@@ -151,7 +151,7 @@ inline bool verifyAfterRemount(const uint8_t *audio=nullptr) {
 }
 
 // Optional LAN receiver; bearer token over HTTP, for a trusted private LAN only.
-// Bounded connection/transfer; no network operations during acquisition.
+// Bounded connection/transfer; called only by the current I/O owner.
 inline const char *hostname() {
   static char name[32]={0};
   if(!name[0])snprintf(name,sizeof(name),"xiao-sd-%06llx",(unsigned long long)(ESP.getEfuseMac() & 0xffffffULL));
@@ -173,7 +173,7 @@ inline bool post(const char *url,const char *token,const char *name,const uint8_
   http.addHeader("X-Name",name);http.addHeader("X-FNV1a",h);
   http.addHeader("X-Capture-Valid",captureValid?"1":"0");
   http.addHeader("X-Start-UTC-Us",String((long long)startUtcUs));
-  http.addHeader("X-Firmware","XiaoSD-1.0.16");
+  http.addHeader("X-Firmware","XiaoSD-1.0.17");
   http.addHeader("X-Sample-Rate",String(sampleRate));
   int code=http.POST(const_cast<uint8_t*>(data),n);
   if(responseCode)*responseCode=code;

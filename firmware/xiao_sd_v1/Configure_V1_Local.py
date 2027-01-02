@@ -18,7 +18,7 @@ def configure(sketch, config):
         text,n=re.subn(pattern,lambda m:m[1]+json.dumps(value,ensure_ascii=False),text)
         if n!=1:raise ValueError(f"Expected one declaration for {key}; found {n}")
     # Keep SD primary and preserve all other project settings.
-    if not re.search(r'constexpr bool FORCE_WIFI_ONLY\s*=\s*false\s*;',text):
+    if not re.search(r'constexpr bool FORCE_WIFI_ONLY\s*=\s*(?:false|!Recorder::device\.sd)\s*;',text):
         raise ValueError("Expected SD primary configuration; refusing to change destination automatically.")
     previous=Path.home()/"Documents/ChatGPT/Bat Monitor/XiaoSD_v1.0.10/xiao_bat_overnight/xiao_bat_overnight.ino"
     if previous.is_file():

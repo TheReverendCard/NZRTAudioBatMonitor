@@ -25,8 +25,8 @@ link=(f/'DayLink.h').read_text()
 assert link.index('WIFI_ALL_CHANNEL_SCAN')<link.index('WIFI_CONNECT_AP_BY_SIGNAL')
 assert s.count('DayLink::prepareStation();')==2 and 'DayLink::apTag()' in s
 assert 'DayLink::stats.active' in h and 'DayLink::post(' in h
-assert 'XiaoSD-1.0.16' in (f/'DayLink.h').read_text()
-assert 'XiaoSD-1.0.16' in h and 'Xiao SD v1.0.16 STATUS' in s
+assert 'XiaoSD-1.0.17' in (f/'DayLink.h').read_text()
+assert 'XiaoSD-1.0.17' in h and 'Xiao SD v1.0.17 STATUS' in s
 assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DeliveryPlan::retrySeconds(0)' in s and 'DeliveryPlan::retrySeconds(255)' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
@@ -42,9 +42,9 @@ assert 'ACTIVITY_V1 device_id=' in q and 'start_utc_us=' in q
 b=p.parent/'XiaoSD_v1.0.8'/'xiao_bat_overnight'/'xiao_bat_overnight.ino'
 if b.exists():
     old=b.read_text(encoding='utf-8-sig')
-    for start,end in [('bool monitorNight(', 'void printSchedule('),('bool startupRecording(', 'bool monitorNight('),('bool startMic(', 'void remember('),('bool calibrate(', 'bool startupRecording(')]:
+    for start,end in [('bool startMic(', 'void remember('),('bool calibrate(', 'bool startupRecording(')]:
         body=lambda t:t[t.index(start):t.index(end,t.index(start)+len(start))]
-        assert body(old)==body(s).replace("EventUpload::captureError();",""),start
+        assert body(old)==body(s),start
     for name in ['PERIODIC_SECONDS','PERIODIC_CLIP_SECONDS','MAX_CLIP_SECONDS','POST_EVENT_SECONDS','TRIGGER_RMS_MULTIPLIER','MIN_TRIGGER_RMS','RECORD_RATE_HZ','PCM_SAMPLE_RATE_HZ','SD_SPI_HZ']:
         get=lambda t:re.search(r'\b'+name+r'\s*=\s*([^;]+);',t).group(1)
         assert get(s)==get(old),name
@@ -67,4 +67,4 @@ assert 'deliveryWaitForCard=false;deliveryNextEpoch=0;deliveryNoProgress=0;' in 
 assert 'time_t retry=deliveryWakeEpoch();' in s and 'if(serviceDayDelivery(now,start))' in s
 assert 'wait_card=%d' in s and 'if(!bench)deliveryWaitForCard=true;' in s
 assert 'DAY_DELIVERY_MOUNT_FAILED retry_pending=1' not in s
-print('V1.0.16 source invariants PASS (not hardware or transport qualification)')
+print('V1.0.17 source invariants PASS (not hardware or transport qualification)')

@@ -1,10 +1,12 @@
-# V1 receiver shadow scorer
+# V1 receiver watcher, 1.0.17
 
-This optional worker reads completed V1 receiver files.  It leaves the running HTTP receiver, BatDaily, original recordings and grades untouched.  It cannot send notifications, change firmware or acknowledge a clip.  Its private SQLite ledger records the decisions the two-stage rule would make on stored audio.  No process is installed or started automatically.
+The watcher evaluates **two independent decisions** on a completed event WAV.  First-second PulseMix estimates priority.  Adjusted V3 Trial 01 evaluates the whole recording for a possible call, even below the priority threshold.  Only received audio can be evaluated.  A recording held on the device until morning cannot generate a timely notification.
 
-## Run on the recording laptop
+The watcher opens the receiver's WAVs, receipts and policies read-only.  It writes its own private SQLite ledger, optional replay CSV and one JSON summary per scan on standard output.  It does not acknowledge uploads, modify the receiver, contact a network service or start on its own.
 
-Use Python 3.12 and NumPy.  The tests and replay ran with NumPy 2.5.4.  Start in this directory.  The defaults read the existing Bat Monitor study under `~/Documents/ChatGPT/Bat Monitor` and the receiver under `~/Documents/Bat/WiFi_Backup/Clips`.  For other layouts supply `--project` and `--clips` with those two directory paths.  The optional `--device` selects one lowercase 12-digit hexadecimal receiver subfolder.
+## Run locally
+
+Use Python 3.12 with NumPy (tested with 2.5.4).  From this directory run the tests, a historical replay or a passive watcher as required.
 
 ```powershell
 py -3.12 -B .\test_v1_shadow.py
@@ -12,20 +14,43 @@ py -3.12 -B .\v1_shadow.py --night 20270101 --ledger "$HOME\V1-private\replay.sq
 py -3.12 -B .\v1_shadow.py --watch --ledger "$HOME\V1-private\watch.sqlite"
 ```
 
-For the tests only, pass an alternative study root as the first positional argument.  Keep all output files outside the source checkout and the receiver.  They include private recording times and clip identities.  To export a replay ledger, add `--csv` followed by a fresh local filename.  The export covers the entire ledger.  Replaying an existing ledger rechecks the PCM and suppresses duplicates.  To inspect all decisions without an export, query the table `decisions` using SQLite.
+Keep the ledger and exports private, outside the receiver and the source tree.  Use separate replay and watch ledgers, and reuse the watch ledger across restarts.  Only run one watcher for a given device.  Use Ctrl+C to stop.  The default poll is 30 seconds.  `--poll` accepts an interval of at least five seconds.
 
-The study root must contain the existing `PulseMix/blocks.py`, `PulseMix/features.py` and `stream-trial/output/frame_model.npz`.  The parity test also needs `stream-trial/score_wav.py`.  The program verifies the source and model hashes before use.  These dependencies and private observations are external to this directory.  The model SHA-256 is `f9f857b24d21666831e3d5eaa145904003fc2cb0a93a64e59d0f68f4eb69588e`.
+* `--project` defaults to `~/Documents/ChatGPT/Bat Monitor`.  The external study must contain the frozen `PulseMix/blocks.py`, `PulseMix/features.py`, and `stream-trial/output/frame_model.npz`.  Their hashes are checked.  The model SHA-256 is `f9f857b24d21666831e3d5eaa145904003fc2cb0a93a64e59d0f68f4eb69588e`.  Tests also use the frozen `stream-trial/score_wav.py`.  For tests, pass a different project root as the first positional argument.
+* `--clips` overrides the Clips folder under the receiver backup root in `~/Documents/Bat/bat_config.json`.  The fallback backup root is `~/Documents/Bat/WiFi_Backup`.  By default the policies live in `Stream/UploadTiming` under the same backup root.  Use `--policy-dir` to override.
+* `--night YYYYMMDD` replays every matching UTC session folder and always uses the original thresholds, independent of the current device policy.  Add `--csv` with a fresh filename to export the entire ledger, including earlier profiles.  All replay decisions are retrospective.
+* `--watch` checks new receipts from the first watch start saved for the selected source in this ledger.  On restart, captures from before the current process start are labelled backlog and cannot notify.  A newly received recording can still be old.  Check the per-clip outcome for freshness.
 
-## How to read the results
+## Opt in to local Windows notifications
 
-* `--night` targets the date in the UTC receiver session folder name, including all rotated segments.  It labels rows `replay`.  For example, `20270101` covers the local recording night of 1–2 January in this deployment.  Only a matching event WAV and JSON receipt for a valid XiaoSD 192 kHz mono PCM16 capture are eligible.  The worker checks capture time, format, length and PCM SHA-256.  It ignores scheduled, bench and startup recordings.
-* `--watch` inspects newly written receipts every 30 seconds by default.  The first start time is retained per source and ledger across restarts.  Use Ctrl+C to stop.  Receipts already present before that start time are excluded.  New receipts for older captures are labelled `backlog`.  Other new receipts are labelled `arrival`.  These labels describe the watch window only.  For delivery latency compare `receipt_us` and `capture_us`, both Unix microseconds.  A newly arrived file may still be a delayed morning transfer.  No row is authorised for live delivery.
-* The ledger key combines the relative recording identity with the profile.  Repeat deliveries cannot create a second decision for that identity.  A conflicting replacement is reported as an error.  A missing receipt is left for a future scan.  Incomplete or mismatched pairs are reported without inserting a negative decision.  Summary counters describe new rows in the current scan, with a separate duplicate count.
-* The first second uses the original mix53 scorer on 1 ms Hann spectra with two 500 ms blocks.  Priority starts at 38.009174833370665.  A clip shorter than one second is unknown.  This is independent of the recorder's fallback when a score is unavailable.  A low score skips the V3 calculation.  No audio is discarded.
-* For priority clips the worker divides V1 PCM by eight in floating point, convolves with the centred 17-tap symmetric V3-DaySleep-01 filter and rounds to PCM16.  The Trial 01 calculation resets frame history for each recording and takes the largest integer accumulator across complete 512-sample frames before output scaling.  A peak of at least 2,000 yields `would_alert_if_timely=1`.  This V1 shadow threshold does not change V3's own field trigger.  These are estimated decisions, not confirmed bat passes.
+Delivery defaults to off.  Both an explicit watcher opt-in for one device and a valid enabled receiver policy are required.  On the signed-in recording laptop, use the receiver's 12-character lowercase hexadecimal device directory name.
+
+```powershell
+$device = Read-Host 'Receiver device folder'
+py -3.12 -B .\v1_shadow.py --watch --device $device --allow-notifications --ledger "$HOME\V1-private\watch.sqlite"
+```
+
+Use the receiver settings tool to manage `<device>.policy.json`.  This example shows the defaults with delivery off.
+
+```json
+{"version":1,"revision":1,"mode":"near-event","pulse_milli":38009,"notifications_enabled":false,"v3_threshold":2000,"freshness_seconds":120}
+```
+
+A policy must contain exactly these fields.  Revision is 1 to 2147483647, pulse_milli 1 to 1000000, v3_threshold 1 to 10000, and freshness_seconds 1 to 300.  Missing or invalid policy uses the original thresholds for analysis and prevents notifications.  Policies are read for each new recording and checked again for a live candidate.  Only near-event and strict-night permit delivery.  Morning mode, legacy firmware, missing live marker, unknown score, future timestamps, previous captures, stale arrivals and replays cannot notify.  Disable delivery with the policy switch or stop the watcher.
+
+An eligible event requires XiaoSD 1.0.17 or later and an explicit JSON boolean `live` set to true by the updated receiver for a live upload.  It must be a valid RAM WiFi backup event received by the selected device, captured after the current watcher and policy started and within the configured age.  The watcher checks capture time, mono PCM16 at 192 kHz, length and PCM SHA-256.  It ignores scheduled, startup and bench filenames.  The filesystem receipt modification time gives the arrival estimate.
+
+The adapter requests a local Windows Forms notification via built-in Windows PowerShell.  It requires a signed-in desktop.  It shows a generic possible-call message with no recording, location or device details.  No external destination is contacted.  Windows notification settings can suppress display.  `submitted` records that Windows accepted the request.  It cannot confirm that a person saw it.
+
+## Health and ledger
+
+Each JSON summary reports UTC, profile, scan counts, settings status, revision, thresholds, freshness and whether notifications are armed.  Choose `--device` to see a single policy.  The multi-device summary uses baseline thresholds and cannot arm delivery.  Unexpected input or delivery failures degrade the scan status.  A stopped worker emits no heartbeat.
+
+* The `decisions` table retains the original layout.  The independent profile ends in `-v2`.  Previous two-stage results are preserved and can coexist with new scores.  `would_alert_if_timely` is the score test alone.  `hit_below_priority` counts those positive scores outside priority.
+* Join `notifications_v17` to decisions on `clip_id` and `profile` for actual outcomes.  An eligible delivery is reserved in `claims_v17` by device with unique capture time and PCM digest before invoking Windows.  Repeated receipts cannot trigger another request.  A failure or crash can lose a notification.  A reservation is never automatically retried.
+* The first second uses the original mix53 scorer on 1 ms Hann spectra with two 500 ms blocks.  The special value 38009 uses the full 38.009174833370665 cutoff.  Other values are divided by 1,000.  A recording shorter than one second has unknown priority and cannot notify.
+* V3 divides PCM by eight in floating point, applies the centred 17-tap symmetric V3-DaySleep-01 filter and rounds to PCM16.  Each recording starts fresh frame history.  The largest integer accumulator across complete 512-sample frames before output scaling is compared inclusively with 2,000 by default.  This evaluation does not alter V3 firmware.
 
 ## Validation
 
-The frozen scalar scorer and the vectorised calculation agree frame by frame on deterministic test audio.  Tests also cover the inclusive cutoffs, short input, changed PCM, missing receipts, retry suppression, conflicting replacements and the distinction between old, delayed and new files.  A read-only comparison on the 12 nights starting 19–30 December reproduced the original 412 priority candidates among 3,153 graded 192 kHz event recordings.  The second stage retained 22 grade-5 and five grade-4 recordings and no lower grades at 2,000.  This is a retrospective implementation check.  It does not establish performance on future nights.
-
-On the night starting 1 January 2027, the replay processed all 741 triggered recordings, excluded the 20 scheduled samples, prioritised 63 and flagged three for hypothetical notifications.  A second scan skipped all 741 duplicates.  These figures count recordings and require independent human review.
+Tests cover frozen-model frame parity, independent inclusive thresholds, short input, changed audio, missing receipts, delivery eligibility, invalid and changed settings, mocked delivery, failures and deduplication.  The 1 January 2027 retrospective replay independently scored all 741 event WAVs, including 678 below priority.  Of 63 priority recordings, three also cleared the V3 threshold.  No additional recording cleared V3 on this particular night.  Twenty scheduled recordings were excluded and a second run skipped all 741 duplicates.  These are potential calls requiring human review.  Neither the replay nor the automated tests send a real notification.

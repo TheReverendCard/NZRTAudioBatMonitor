@@ -13,6 +13,16 @@ prep=r'''
 #include <atomic>
 #include "HybridPolicy.h"
 #include "EventPriority.h"
+#include "NightPolicy.h"
+namespace Settings{
+enum class Mode{Near,Morning,Strict};
+struct Policy{unsigned revision=0;Mode mode=Mode::Near;};
+static Policy current;
+void begin(){}
+bool apply(Policy){return false;}
+double scoreThreshold(){return EventPriority::kThreshold;}
+Policy fetch(Policy p,std::atomic<bool>&){return p;}
+}
 using std::isfinite;
 void logLine(const char*,...){}
 using String=std::string;
@@ -179,4 +189,3 @@ with tempfile.TemporaryDirectory() as td:
         ['g++','-std=c++17','-Wall','-Wextra','-I'+str(d),str(cpp),'-o',str(exe)])
     subprocess.run(cmd,cwd=tmp,check=True)
     subprocess.run([str(exe)],check=True,cwd=tmp)
-
