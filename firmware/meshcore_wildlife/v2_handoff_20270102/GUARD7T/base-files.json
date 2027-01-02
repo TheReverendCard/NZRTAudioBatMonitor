@@ -1,0 +1,9 @@
+{
+  "examples/simple_repeater/main.cpp": "745e4d9c5e91a9926d29d5f8b7421aae99fc66642888818b50736066420b7a0f",
+  "examples/simple_repeater/MyMesh.cpp": "09afc354c9b4078a0db78fc156ce425df3ff1effa70967f3dca2a510d324fff8",
+  "examples/simple_repeater/MyMesh.h": "2616db4cb23818e737c7149c2932660c79e5a17397ee349e2a6d59bcc4016bd2",
+  "src/Identity.h": "d5ec3c37606c636776571419282d845f2bcc1f3996b271eb4141558eaf0a15fc",
+  "src/Mesh.cpp": "860aac7e7b7809357023b1f552195ea24064dffd775a7038a88ebf3528f10521",
+  "src/Mesh.h": "afcdc9d22e34124673e7f7e7fcec9f17d3f9bf0530f8bc0ac0f520f8081ac95c",
+  "variants/xiao_s3_wio/platformio.ini": "2696fd2f30afb7717cc8d2c03d96045ea49a6541841ff540a9d0d19ec46c8cd3"
+}

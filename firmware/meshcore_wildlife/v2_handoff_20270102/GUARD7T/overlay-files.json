@@ -1,0 +1,19 @@
+{
+  "examples/simple_repeater/main.cpp": "7c6adef8e0d76ade3a1b05404ff7d8322c4bae9305a5226eef82045f425ef71a",
+  "examples/simple_repeater/MyMesh.cpp": "20c55b146a0a5864a176da00437500961d92fa40172f9582ada4fc7115dd174e",
+  "examples/simple_repeater/MyMesh.h": "13009647e979f71ae617886d93e8a21351941b6ea8c4e96189bafa2a680522c3",
+  "nzrt/BA1.h": "fe8a7274ba7f2562455d4f9264e793069f3bbe8af1f4e66fd1e8b31c5dc31fc3",
+  "nzrt/BA1Gateway/BatActivity.h": "a43868a1d6ce26473c87693d958d78bb96e7ea0bfccb2167a3dbbf4ab9eb3a92",
+  "nzrt/BA1Gateway/BridgeCore.h": "f394ee7f6bb09ff38b029464ecae857301a3354c7b7fbd3a77ea878d21d4574f",
+  "nzrt/BA1Impl.h": "75dc6cf9d912ae201e4545d49f7771b82585d52fd3ba36564c953e5e47574d54",
+  "nzrt/DeliveryPolicy.h": "f14244b244697b3afaf886e045ffa4dd5b483d388685380c5ae97012fcce2980",
+  "nzrt/GuardSignals.h": "c61bbadafa0150f94ffcc85c57964cd837c099f5aa2d52f197c86208088b6392",
+  "nzrt/model.h": "d9cf3d94f5aec64d9df2188ec8f5a7af332b5bcd3ce3cb2452631dd63a393179",
+  "nzrt/pulse_train.h": "adaf6d2b710de61169243e06ac3f8869fbacd8476934f49f0e04890c3e2b62a7",
+  "nzrt/PulseMixFull.h": "f9345ec5ac3f13616bd0be0aaeb719c880981ab763298effbefabee3b066b42a",
+  "nzrt/RTClipLease.h": "85f80bd4ee28ef7176275328e3c73d1a26ec135bb126986b32d7733e33de6d93",
+  "nzrt/V3Scorer.h": "22bceb5507f542b1176d681fc8a789d37eca3ff4f0dccc82e0dee9b2c6e2e73b",
+  "nzrt/WildlifeMic.cpp": "ee7c49df8ca3ea83d43f1d1f97ca0d26edbae51a9ab2a3bf8b6798444cd8b29d",
+  "nzrt/WildlifeML.cpp": "aa09a1c36227c78ba05a45483fcbcd194c8831c944ad66dbc0a9d7ef684ff920",
+  "nzrt/WildlifeUpload.h": "4763b46390db7bebcd07815c288a900b2354c45dee269040b55bb5bccf7f6c5e"
+}
