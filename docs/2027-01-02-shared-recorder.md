@@ -20,6 +20,14 @@ The next check confirmed 1.0.17, near-event mode and all non-clock flags, then r
 
 The private checker now requests another status after a successful sync.  When the only missing check was Clock_known=0 and the same verified connection reports a complete, recent NTP success, it allows seven seconds for the preferred fresh block.  The fallback receipt retains Clock_known_at_status=0 and marks clock_confirmed_by_ntp=1 and post_sync_status=0.  It cannot verify subsequent responsiveness, card state or recording quality.  Never infer a successful sync across port changes or from an old saved receipt.  Sixteen simulated scenarios cover the normal route, transient port errors, a later NTP result, an intervening reset, invalid clock evidence and independent faults.  The subsequent real check passed on 2 January at 15:00 NZDT using that NTP fallback.  The pre-sync block reported the V1 profile, allocated buffers, writer and shadow scorer ready, 192 kHz USB and SD export available, no storage fault or capture hold, and upload filtering off.  A fresh post-sync status block, SD recording, receiver delivery, USB audio and sustained field coverage remain unverified.  The watcher and receiver adapter are separate from this device check.
 
+### Daylight bench procedure for the private V1 build
+
+The local Bench-V1.py helper sits beside Install-V1.py and uses its device identity checks.  The default invocation checks local paths only.  Fit the card while unpowered, close audio and serial clients, leave the WAV receiver running and use `py -3.12 -B Bench-V1.py --run` during daylight.  It requests a fresh clock-known status, a 90-second background capture, two bench delivery passes and an idle status.  It neither flashes nor clears storage faults.  Add `--storage` on a spare card to run the additional two-file synthetic write and remount test.
+
+A pass requires no reported recording pauses or capture errors, verified SD readback, a complete nonconstant ten-second 192 kHz mono PCM16 sample and matching local receiver WAVs and receipts.  The second pass must transfer zero WAVs.  The existing receiver stores the flattened bench filenames directly under Clips with capture_valid false.  These should be excluded from general recursive audio counts.  Each manual upload includes outstanding older bench sessions.  Wait for the final idle status before powering down.
+
+The helper passed eight simulated cases including invalid audio, transfer and storage results.  This procedure does not test concurrent live night uploads, field Wi-Fi range, true ultrasonic sensitivity, USB audio streaming or SD export.  Record physical results separately.
+
 ## Historical 1.0.15 baseline
 
 V1 already runs as an autonomous monitor on ordinary USB power with no battery.  Preserve that behaviour across profiles.  A power supply alone does not open a USB audio stream.  Presenting V1 to a computer or phone as a USB microphone is separate work.
