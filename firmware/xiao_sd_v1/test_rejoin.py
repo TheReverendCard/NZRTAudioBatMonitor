@@ -33,6 +33,7 @@ def source():
         between(day, "struct Totals {", "static const char *DONE"),
         SCAN,
         "#define time simulatedTime",
+        between(ino, "bool canScheduleDayDelivery(){", "void maybeSleepDaytime("),
         between(ino, "void deliveryCheckpoint(const char *phase){", "void deliveryTest(){"),
         "#undef time",
         TESTS,
@@ -56,6 +57,7 @@ using std::vector;
 constexpr int MALLOC_CAP_SPIRAM=1, MALLOC_CAP_8BIT=2;
 void *heap_caps_realloc(void *p,size_t n,int){return realloc(p,n);}
 #include "DeliveryPlan.h"
+#include "SleepPolicy.h"
 
 constexpr time_t epoch=14*86400;
 uint64_t tick;
@@ -65,7 +67,11 @@ void delay(uint32_t ms){tick+=ms; assert(tick<3600000);}
 constexpr int WIFI_OFF=0,WIFI_STA=1,WL_CONNECTED=3,WIFI_FAST_SCAN=4;
 constexpr int WIFI_ALL_CHANNEL_SCAN=5,WIFI_CONNECT_AP_BY_SIGNAL=6;
 constexpr int SD_CS=1,SPI=2,SD_SPI_HZ=20000000,CLIP=8,RECORD_RATIO=2;
-constexpr bool FORCE_WIFI_ONLY=false;
+constexpr bool FORCE_WIFI_ONLY=false, ENABLE_DAY_BULK=true;
+constexpr int PRE_NIGHT_WAKE_SECONDS=300,DELIVERY_DRAIN_SECONDS=45;
+time_t deliveryNextEpoch=0;
+uint8_t deliveryNoProgress=0;
+bool deliveryWaitForCard=false, configured=true;
 constexpr uint32_t DAY_DELIVERY_IDLE_SECONDS=1800;
 constexpr auto BACKUP_BASE_URL="http://receiver.invalid";
 constexpr auto WIFI_SSID="fake", WIFI_PASSWORD="fake", BACKUP_TOKEN="fake";
@@ -75,8 +81,9 @@ int32_t deliveryAuditWeek;
 int16_t pcm[CLIP*RECORD_RATIO];
 auto *clip=pcm;
 bool requestActiveCpu(){return true;}
-bool backupConfigured(){return true;}
-struct {void println(const char*){}} Serial;
+bool backupConfigured(){return configured;}
+struct {void println(const char*){} operator bool()const{return false;}
+    template<class... A> void printf(A...){} } Serial;
 struct Card {
     int starts=0, ends=0, fail=0;
     bool begin(int,int,int){assert(!sdMounted); return ++starts>fail;}
@@ -87,6 +94,7 @@ struct Radio {
     int modeId=WIFI_OFF, method=WIFI_FAST_SCAN, sort=0;
     unsigned joins=0, disconnects=0, missed=0;
     int status()const{return online?WL_CONNECTED:0;}
+    int getMode()const{return modeId;}
     void mode(int m){modeId=m;}
     void setHostname(const char*){}
     void setAutoReconnect(bool b){automatic=b;}
@@ -187,6 +195,7 @@ void reset(vector<DayDelivery::Step> steps={}){
     DayLink::stats={}; DayLink::disconnectReason.store(0);
     deliveryLastSent=99; deliveryAuditWeek=-1;
     micRunning=false; sdMounted=false;
+    deliveryWaitForCard=false; deliveryNextEpoch=0; deliveryNoProgress=0; configured=true;
 }
 bool has(const string &s,const string &part){return s.find(part)!=string::npos;}
 unsigned count(const string &prefix){
@@ -279,6 +288,55 @@ int main(){
     assert(!runDayDelivery(false,epoch+900) && SD.starts==2 && SD.ends==2);
     assert(!WiFi.joins && !sdMounted && count("DAY_DELIVERY_MOUNT_FAILED ")==1);
     puts("PASS productive rescan only, time checkpoint, bench isolation and entry guards");
+
+    // Exercise the real scheduler including dawn hand-off, no-card suppression
+    // while awake and the sleep decision. A missing card cannot prove completion.
+    const time_t start=epoch+8*3600;
+    reset(); SD.fail=2; deliveryNoProgress=4; deliveryNextEpoch=epoch;
+    WiFi.mode(WIFI_STA);WiFi.online=true;
+    assert(serviceDayDelivery(epoch,start));
+    assert(SD.starts==2 && SD.ends==2 && !sdMounted && !scans && !WiFi.joins);
+    assert(!WiFi.online && WiFi.getMode()==WIFI_OFF && WiFi.disconnects==1);
+    assert(deliveryWaitForCard && !deliveryNextEpoch && !deliveryWakeEpoch() && !deliveryNoProgress);
+    assert(deliveryAuditWeek==-1 && deliveryLastSent==0 && !Resilience::latched && posted.empty());
+    assert(count("DAY_DELIVERY_MOUNT_FAILED bench=0 wait_card=1 retry_wake=0")==1);
+    for(int t: {1,120,300,600,900,1800,3600,7200})assert(!serviceDayDelivery(epoch+t,start));
+    assert(SD.starts==2 && notes.size()==1);
+    assert(RecorderSleep::wakeAt(epoch,start,0,deliveryWakeEpoch(),300)==epoch+6*3600);
+    assert(RecorderSleep::wakeAt(epoch,start,epoch+900,deliveryWakeEpoch(),300)==epoch+900);
+    assert(RecorderSleep::wakeAt(epoch,start-10800,0,deliveryWakeEpoch(),300)==start-10800-300);
+    // Ordinary RAM is initialised afresh at an independent timer wake.
+    deliveryWaitForCard=false;
+    DayDelivery::plan={{"scan_finished",2}};
+    assert(serviceDayDelivery(epoch,start) && deliveryLastSent==2 && scans==1);
+    assert(deliveryNextEpoch==simulatedTime(nullptr)+86400 && !deliveryWaitForCard);
+    assert(!serviceDayDelivery(epoch+120,start));
+    puts("PASS no card suppresses delivery wakes, releases dawn radio and resumes with card");
+
+    reset();deliveryNextEpoch=epoch+600;deliveryNoProgress=3;SD.fail=2;
+    assert(!runDayDelivery(true,epoch+300));
+    assert(count("DAY_DELIVERY_MOUNT_FAILED bench=1")==1);
+    assert(!deliveryWaitForCard && deliveryWakeEpoch()==epoch+600 && deliveryNoProgress==3);
+    assert(!serviceDayDelivery(epoch,start));
+    reset({{"scan_finished",1}});SD.fail=1;
+    assert(serviceDayDelivery(epoch,start) && !deliveryWaitForCard && SD.starts==2 && scans==1);
+    assert(deliveryLastSent==1 && deliveryNextEpoch==simulatedTime(nullptr)+86400);
+    reset();configured=false;
+    assert(!serviceDayDelivery(epoch,start) && !SD.starts && !deliveryWakeEpoch());
+    reset();assert(!serviceDayDelivery(epoch,epoch+345) && !SD.starts);
+    puts("PASS manual bench isolation, transient mount recovery, disabled receiver and solar cutoff");
+
+    reset();WiFi.missed=2;
+    assert(serviceDayDelivery(epoch,start) && !deliveryWaitForCard);
+    assert(deliveryNoProgress==1 && deliveryWakeEpoch()==simulatedTime(nullptr)+120);
+    assert(!serviceDayDelivery(deliveryNextEpoch-1,start));
+    tick=uint64_t(deliveryNextEpoch-epoch)*1000;WiFi=Radio{};WiFi.missed=2;
+    assert(serviceDayDelivery(simulatedTime(nullptr),start));
+    assert(deliveryNoProgress==2 && deliveryWakeEpoch()==simulatedTime(nullptr)+300);
+    reset({{"receiver_unavailable",1},{"receiver_unavailable",1}});deliveryNoProgress=4;
+    assert(serviceDayDelivery(epoch,start));
+    assert(deliveryLastSent==2 && !deliveryNoProgress && deliveryWakeEpoch()==simulatedTime(nullptr)+120);
+    puts("PASS mounted receiver failures keep backoff and incomplete progress keeps two-minute retry");
 }
 '''
 

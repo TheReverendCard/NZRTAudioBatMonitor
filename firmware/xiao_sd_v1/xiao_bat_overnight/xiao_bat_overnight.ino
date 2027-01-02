@@ -1,5 +1,5 @@
 /*
-Xiao SD overnight pilot v1.0.15 hybrid delivery and shadow scoring
+Xiao SD overnight pilot v1.0.16 hybrid delivery and shadow scoring
 Target: Arduino ESP32 4.0.0, XIAO ESP32S3, OPI PSRAM, USB CDC On Boot.
 
 EDIT WIFI_SSID and WIFI_PASSWORD BELOW before uploading. Use a 2.4GHz network.
@@ -447,6 +447,9 @@ RTC_DATA_ATTR bool morningSyncPending=false;
 RTC_DATA_ATTR int32_t deliveryAuditWeek=-1;
 RTC_DATA_ATTR uint8_t deliveryNoProgress=0;
 static unsigned deliveryLastSent=0;
+// Ordinary RAM deliberately clears on the next independent wake or power-up.
+// No card-detect pin: a double mount failure may also mean unreadable media.
+static bool deliveryWaitForCard=false;
 static time_t lastMorningBoundary=0; // avoid syncing twice for the same sunrise
 // Checked POSIX descriptor interface; avoids Arduino File's void flush/close.
 class CheckedLog {
@@ -479,6 +482,7 @@ void captureTest();
 void fullStackTest();
 void deliveryTest();
 bool runDayDelivery(bool bench,time_t deadline);
+bool serviceDayDelivery(time_t now,time_t start);
 
 char folder[96];
 bool sdMounted=false,storageFault=false,micRunning=false,clockKnown=false;
@@ -555,7 +559,7 @@ bool useDestination() {
 }
 void printStatus() {
   if(!Serial || micRunning)return;
-  Serial.println("\nXiao SD v1.0.15 STATUS (credentials are not printed)");
+  Serial.println("\nXiao SD v1.0.16 STATUS (credentials are not printed)");
 #if defined(ARDUINO_USB_CDC_ON_BOOT)
   Serial.printf("USB_CDC_ON_BOOT=%d\n",ARDUINO_USB_CDC_ON_BOOT);
 #endif
@@ -588,7 +592,7 @@ void printStatus() {
   for(unsigned i=1;i<SDTrace::COUNT;i++){const auto &m=SDTrace::session[i];if(m.calls){char line[256];SDTrace::format(line,sizeof(line),"session",SDTrace::Stage(i),m);Serial.println(line);}}
   Serial.printf("WiFi_hostname=%s\n",Resilience::hostname());
   Serial.printf("INTEGRITY latched=%d journal_ready=%d backup_enabled=%d spi_hz=%u\n",Resilience::latched,Resilience::ready,strlen(BACKUP_BASE_URL)>0,unsigned(SD_SPI_HZ));
-  Serial.printf("DAY_DELIVERY enabled=%d live_wifi_activity=%d next_epoch=%lld morning_sync_pending=%d\n",ENABLE_DAY_BULK,ENABLE_WIFI_ACTIVITY_NOTICES,(long long)deliveryNextEpoch,morningSyncPending);
+  Serial.printf("DAY_DELIVERY enabled=%d live_wifi_activity=%d next_epoch=%lld morning_sync_pending=%d wait_card=%d\n",ENABLE_DAY_BULK,ENABLE_WIFI_ACTIVITY_NOTICES,(long long)deliveryNextEpoch,morningSyncPending,deliveryWaitForCard);
   EventUpload::status();
   Serial.printf("V1_TIMING retry_streak=%u retry_base_s=%u max_retry_s=%u guard_s=%u drain_s=%u folder_limit=%u\n",
     unsigned(deliveryNoProgress),unsigned(DeliveryPlan::retrySeconds(0)),unsigned(DeliveryPlan::retrySeconds(255)),
@@ -857,7 +861,7 @@ bool openSession(const char *kind,time_t scheduleStart,time_t scheduleEnd) {
   anchorClock();
   logLine("SLEEP rtc_resume=%d cycles=%u last_sleep_seconds=%lld self_test=%d test_stage=%u last_ntp_ms=%u",resumedFromSleep,(unsigned)sleepCycles,(long long)lastSleepDurationSeconds,SLEEP_SELF_TEST,(unsigned)testStage,(unsigned)lastSyncDurationMs);
   logLine("POWER cpu_mhz=%u active_cpu_mhz=%u daytime_cpu_mhz=%u daytime_reduction=%d clock_switch_failures=%u",getCpuFrequencyMhz(),cpuPower.activeMHz(),cpuPower.idleMHz(),cpuPower.enabled(),cpuPower.failures());
-  logLine("Xiao SD overnight pilot v1.0.15 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
+  logLine("Xiao SD overnight pilot v1.0.16 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
   logLine("AUDIO fs=192000 detector_fs=96000 channels=1 bits=16 gain=8 cic3_decimation=16 detector_fir_taps=127 detector_fir_cutoff_hz=43000 sd_spi_hz=%u",unsigned(SD_SPI_HZ));
   logLine("DETECTOR experimental_highpass_20k rms_multiplier=%.2f min_rms=%.2f window_samples=512 windows_required=1",TRIGGER_RMS_MULTIPLIER,MIN_TRIGGER_RMS);
   logLine("RECORD pretrigger_samples=%u post_event_seconds=%u max_seconds=%u periodic_seconds=%u periodic_clip_seconds=%u",(unsigned)(PRE),(unsigned)(POST_EVENT_SECONDS),(unsigned)(MAX_CLIP_SECONDS),(unsigned)(PERIODIC_SECONDS),(unsigned)(PERIODIC_CLIP_SECONDS));
@@ -908,7 +912,7 @@ void rotateNightLog() {
   char prior[96];
   snprintf(prior,sizeof(prior),"%s",folder);
   snprintf(folder,sizeof(folder),"%s",next);
-  logLine("Xiao SD overnight pilot v1.0.15 field candidate kind=night continuation=1");
+  logLine("Xiao SD overnight pilot v1.0.16 field candidate kind=night continuation=1");
   logLine("SEGMENT_OPEN prior=%s seq=%u summary_scope=whole_night",prior,unsigned(clipSequence));
   logSyncState();
   logFile.flush();
@@ -1268,12 +1272,19 @@ bool sleepUntil(time_t wake,bool forceForTest) {
   esp_deep_sleep_start();
   return false; // ESP32 timer wake re-enters setup(), not this function.
 }
+bool canScheduleDayDelivery(){
+  return ENABLE_DAY_BULK && !FORCE_WIFI_ONLY && !Resilience::latched &&
+         !deliveryWaitForCard && backupConfigured();
+}
+time_t deliveryWakeEpoch(){
+  return canScheduleDayDelivery()?deliveryNextEpoch:0;
+}
 void maybeSleepDaytime(time_t now,time_t start) {
   if(!ENABLE_DAYTIME_SLEEP || Serial)return;
   if(!resumedFromSleep && esp_timer_get_time()<int64_t(MANUAL_BOOT_DAYTIME_GRACE_SECONDS)*1000000)return;
   time_t due=(time_t)RecorderClock::attemptAt(now,lastSyncEpoch+syncIntervalSeconds,
     lastAttemptEpoch,lastSyncAttemptOK,noonSyncAttempts,noonSyncDate==dateKey(now));
-  time_t retry=ENABLE_DAY_BULK && !Resilience::latched ? deliveryNextEpoch : 0;
+  time_t retry=deliveryWakeEpoch();
   time_t wake=(time_t)RecorderSleep::wakeAt(now,start,due,retry,PRE_NIGHT_WAKE_SECONDS);
   if(wake)sleepUntil(wake,false);
 }
@@ -1320,7 +1331,7 @@ void setup() {
   SDTrace::mark(SDTrace::IDLE);
   restoreSleepState();
   if(!resumedFromSleep){deliveryNextEpoch=0;morningSyncPending=false;deliveryAuditWeek=-1;deliveryNoProgress=0;}
-  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.15 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
+  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.16 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
   WiFi.persistent(false);WiFi.mode(WIFI_OFF);
   DayLink::listen();
   ring=(int16_t*)heap_caps_malloc(PRE*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -1376,7 +1387,7 @@ void loop() {
     if(ok)ok=monitorNight(end);
     closeSession(ok?"sunrise":"error_retry_pending");
     if(time(nullptr)>=end && ENABLE_DAY_BULK){
-      deliveryNextEpoch=0;deliveryNoProgress=0;
+      deliveryWaitForCard=false;deliveryNextEpoch=0;deliveryNoProgress=0;
       if(RecorderClock::needsMorningSync(end,lastMorningBoundary)){
         morningSyncPending=true;lastMorningBoundary=end;
       }
@@ -1394,7 +1405,7 @@ void loop() {
     now=time(nullptr);
     bool scheduleOK=nightWindow(now,start,end);
     if(!scheduleOK || now>=start-(time_t)PRE_NIGHT_WAKE_SECONDS-DELIVERY_DRAIN_SECONDS ||
-       FORCE_WIFI_ONLY || Resilience::latched || now<deliveryNextEpoch){
+       !canScheduleDayDelivery() || now<deliveryNextEpoch){
       WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);
     }
     if(!scheduleOK)return;
@@ -1404,18 +1415,8 @@ void loop() {
     Resilience::record(detail);Serial.println(detail);
     if(now>=start && now<end)return; // preserve real listening time after a backward step
   }
-  if(deliveryNextEpoch>now+86400)deliveryNextEpoch=0;
-  if(ENABLE_DAY_BULK && !FORCE_WIFI_ONLY && !Resilience::latched && now>=deliveryNextEpoch && now<start-(time_t)PRE_NIGHT_WAKE_SECONDS-DELIVERY_DRAIN_SECONDS){
-    time_t deadline=start-(time_t)PRE_NIGHT_WAKE_SECONDS;
-    const time_t cutoff=deadline-DELIVERY_DRAIN_SECONDS;
-    bool complete=runDayDelivery(false,cutoff);
-    // Includes early SD mount, clock or memory failures after a dawn handoff.
-    if(WiFi.getMode()!=WIFI_OFF){WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);}
+  if(serviceDayDelivery(now,start)){
     now=time(nullptr);
-    if(complete || deliveryLastSent)deliveryNoProgress=0;else if(deliveryNoProgress<255)deliveryNoProgress++;
-    deliveryNextEpoch=DeliveryPlan::nextAttempt(now,cutoff,complete,deliveryNoProgress);
-    if(Serial)Serial.printf("DAY_RETRY complete=%d stalled=%u next_epoch=%lld cutoff_epoch=%lld\n",
-        complete,unsigned(deliveryNoProgress),(long long)deliveryNextEpoch,(long long)cutoff);
     if(!nightWindow(now,start,end))return;
   }
   // Cold boot's audio test is deferred; normal audio scheduling unchanged.
@@ -1488,7 +1489,16 @@ bool runDayDelivery(bool bench,time_t deadline) {
   if(time(nullptr)>=deadline)return false;
   bool mounted=SD.begin(SD_CS,SPI,SD_SPI_HZ);
   if(!mounted){SD.end();delay(100);mounted=SD.begin(SD_CS,SPI,SD_SPI_HZ);}
-  if(!mounted){SD.end();Resilience::record("DAY_DELIVERY_MOUNT_FAILED retry_pending=1");Serial.println("DAY_DELIVERY_MOUNT_FAILED");return false;}
+  if(!mounted){
+    SD.end();
+    // Do not latch a field storage fault or consume the network retry ladder.
+    // A manual bench test must never change the automatic delivery schedule.
+    if(!bench)deliveryWaitForCard=true;
+    const char *msg=bench?"DAY_DELIVERY_MOUNT_FAILED bench=1":
+        "DAY_DELIVERY_MOUNT_FAILED bench=0 wait_card=1 retry_wake=0";
+    Resilience::record(msg);Serial.println(msg);
+    return false;
+  }
   sdMounted=true;
   DayLink::begin(deadline);
   const auto savedSleep=WiFi.getSleep();
@@ -1556,6 +1566,30 @@ bool runDayDelivery(bool bench,time_t deadline) {
   WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);
   DayLink::stats.active=false;
   return complete;
+}
+// Returns true if a pass ran. Only this function schedules automatic retries.
+bool serviceDayDelivery(time_t now,time_t start){
+  if(!canScheduleDayDelivery())return false;
+  if(deliveryNextEpoch>now+86400)deliveryNextEpoch=0;
+  time_t deadline=start-(time_t)PRE_NIGHT_WAKE_SECONDS;
+  const time_t cutoff=deadline-DELIVERY_DRAIN_SECONDS;
+  if(now<deliveryNextEpoch || now>=cutoff)return false;
+  bool complete=runDayDelivery(false,cutoff);
+  // Release the dawn association even on an early mount failure.
+  if(WiFi.getMode()!=WIFI_OFF){WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);}
+  now=time(nullptr);
+  if(deliveryWaitForCard){
+    // No new wake for a card that cannot be mounted. Nothing is acknowledged.
+    // Zero makes it due again when the next independent boot clears the RAM flag.
+    deliveryNoProgress=0;
+    deliveryNextEpoch=0;
+  }else{
+    if(complete || deliveryLastSent)deliveryNoProgress=0;else if(deliveryNoProgress<255)deliveryNoProgress++;
+    deliveryNextEpoch=DeliveryPlan::nextAttempt(now,cutoff,complete,deliveryNoProgress);
+  }
+  if(Serial)Serial.printf("DAY_RETRY complete=%d stalled=%u next_epoch=%lld cutoff_epoch=%lld wait_card=%d\n",
+      complete,unsigned(deliveryNoProgress),(long long)deliveryNextEpoch,(long long)cutoff,deliveryWaitForCard);
+  return true;
 }
 void deliveryTest(){
   time_t now=time(nullptr),start=0,end=0;

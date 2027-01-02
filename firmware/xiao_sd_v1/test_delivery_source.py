@@ -11,7 +11,7 @@ assert 'ENABLE_DAY_BULK = true' in s and 'WIFI_BACKUP_HEALTHY_SD = false' in s a
 assert 'morningSyncPending=false;' in s and 'RecorderClock::needsMorningSync(end,lastMorningBoundary)' in s
 assert 'if(RecorderClock::needsMorningSync' in s and 'DAWN_RESUME' in s
 assert 'RecorderClock::guardSync' in s and 'DeliveryPlan::nextAttempt' in s
-assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS-DELIVERY_DRAIN_SECONDS' in s
+assert 'const time_t cutoff=deadline-DELIVERY_DRAIN_SECONDS;' in s and 'now>=cutoff' in s
 assert 'deliveryNoProgress>=3' not in s and 'if(syncClock())noonSyncAttempts=0;' in s
 deliver=s[s.index('bool runDayDelivery(bool bench,time_t deadline) {'):s.index('void deliveryTest(){')]
 assert 'uploadJournal()' not in deliver and 'time(nullptr)<deadline && WiFi.status()==WL_CONNECTED' in deliver
@@ -25,8 +25,8 @@ link=(f/'DayLink.h').read_text()
 assert link.index('WIFI_ALL_CHANNEL_SCAN')<link.index('WIFI_CONNECT_AP_BY_SIGNAL')
 assert s.count('DayLink::prepareStation();')==2 and 'DayLink::apTag()' in s
 assert 'DayLink::stats.active' in h and 'DayLink::post(' in h
-assert 'XiaoSD-1.0.15' in (f/'DayLink.h').read_text()
-assert 'XiaoSD-1.0.15' in h and 'Xiao SD v1.0.15 STATUS' in s
+assert 'XiaoSD-1.0.16' in (f/'DayLink.h').read_text()
+assert 'XiaoSD-1.0.16' in h and 'Xiao SD v1.0.16 STATUS' in s
 assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DeliveryPlan::retrySeconds(0)' in s and 'DeliveryPlan::retrySeconds(255)' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
@@ -62,4 +62,9 @@ assert 'EventUpload::offer(' in s and 'EventUpload::drain(false,true)' in s
 assert 'EventUpload::busy()' in deliver and s.index('EventUpload::status();')<s.index('V1_TIMING')
 assert 'if(micRunning || EventUpload::busy())return;' in s and 'while(!EventUpload::busy() && Serial.available())' in s
 assert 'EventUpload::captureError();' in s and 'DayDelivery::commitEventReceipt(' in ev
-print('V1.0.15 source invariants PASS (not hardware or transport qualification)')
+assert 'static bool deliveryWaitForCard=false;' in s and 'RTC_DATA_ATTR bool deliveryWaitForCard' not in s
+assert 'deliveryWaitForCard=false;deliveryNextEpoch=0;deliveryNoProgress=0;' in s
+assert 'time_t retry=deliveryWakeEpoch();' in s and 'if(serviceDayDelivery(now,start))' in s
+assert 'wait_card=%d' in s and 'if(!bench)deliveryWaitForCard=true;' in s
+assert 'DAY_DELIVERY_MOUNT_FAILED retry_pending=1' not in s
+print('V1.0.16 source invariants PASS (not hardware or transport qualification)')

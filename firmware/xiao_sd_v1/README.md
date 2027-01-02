@@ -1,8 +1,19 @@
-# V1 SD recorder 1.0.15
+# V1 SD recorder 1.0.16
 
-2 January 2027 NZDT.  This cumulative experimental build brings together the 1.0.13 shadow recogniser and near-event worker with the 1.0.14 delivery repairs.  The operator confirmed 1.0.14 running after a successful second NTP attempt.  That status check did not exercise storage or delivery.  Keep [1.0.14](https://github.com/TheReverendCard/NZRTAudioBatMonitor/tree/9750bd7c916c031991b21a778a7c25b033804cbd/firmware/xiao_sd_v1) for rollback.  No intermediate experiment is required.
+2 January 2027 NZDT.  This maintenance update retains the [1.0.15](https://github.com/TheReverendCard/NZRTAudioBatMonitor/tree/71282c07869ad5d292a017ee8c98e0ed7a7314e1/firmware/xiao_sd_v1) recording, recognition, hybrid delivery and battery-free USB power behaviour.  Keep that revision for rollback.
 
-## What changes during listening
+## Daytime operation with the card out
+
+* After two failed mount attempts 100 ms apart, V1 ends the daytime pass, releases any retained dawn Wi-Fi connection and schedules **no wake solely for delivery**.  It leaves files, receipts and the weekly audit untouched.  It does not count a failed mount as a Wi-Fi failure or a completed upload.  A first failed mount followed by a successful mount continues normally.
+* `DAY_DELIVERY_MOUNT_FAILED bench=0 wait_card=1 retry_wake=0` is stored locally.  USB status shows `DAY_DELIVERY ... next_epoch=0 ... wait_card=1`.  The board cannot distinguish an absent card from one it cannot mount.  The flag is deliberately in ordinary RAM.  It prevents repeated probes while the board remains awake.  There is no hot-insertion interrupt.
+* The next independent power-up or timer wake can check again inside the daytime delivery window.  The normal clock, six-hour sleep limit, pre-night guard and sunrise schedule remain.  The next sunrise also clears the wait.  A bench-only `u` request never changes the automatic retry state.  Without a configured receiver, automatic delivery also stays off.
+* Once a card mounts, an incomplete productive pass retries after two minutes.  Passes with no network progress still use 2, 5, 10, 15 and 30 minutes.  Existing field write faults, nighttime Wi-Fi fallback and the persistent SD safety latch have separate handling.
+* Four flashes per two seconds indicate Wi-Fi clock synchronisation.  A cold boot without valid time can flash rapidly for 30 seconds after a failed sync before trying again.  That is independent of storage retries.  Three quick flashes precede deep sleep.  Close the serial monitor to allow sleep.
+* After flashing with the card out, disconnect power before reinstalling the field card.  Reconnect power and let the recorder check it.  Do this before night recording.  A successful USB status check by itself is not a card or upload test.
+
+The host simulation runs the actual scheduler and transfer functions against a mock card and radio.  It exercises double mount failure during a retained dawn association, repeated idle loops, rechecking after a separate wake, a transient failed mount, a failed bench test, the evening cutoff and mounted network retries.
+
+## Retained listening behaviour
 
 * Keep the existing detector, pre-trigger buffer, tail, 10-second cap, scheduled samples and SD verification.  After both SD checks and metadata publication, swap a completed trigger buffer into one worker on core 0.  The recorder on core 1 can resume listening while the worker scores and transmits.  SD writes still interrupt capture.  A busy worker leaves new events for the daylight scan.
 * [PulseMix mix53](EVENT_PRIORITY.md) scores the first second of accepted triggers.  The default `PRIORITISE_PULSEMIX=false` records scores without acting on them.  Low scores never suppress recording, transmission or archival.  A busy worker or unavailable memory can leave some events unscored.  A missing score is unknown.  No new live alert is enabled.
