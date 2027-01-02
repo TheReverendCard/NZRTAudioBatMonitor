@@ -56,8 +56,11 @@ inline void sendOne(int fresh){
   auto *audio=reinterpret_cast<uint8_t*>(slot.pcm);
   char name[224];
   if(i!=fresh){
-    DayDelivery::Meta disk;
-    if(!DayDelivery::loadWav(item.wav,audio,CLIP*RECORD_RATIO*sizeof(int16_t),disk) ||
+    DayDelivery::Meta disk,stored;
+    char side[240];
+    if(!DayDelivery::addSuffix(side,sizeof(side),item.wav,".upload") || !DayDelivery::readMeta(side,stored) ||
+       stored.utc!=m.utc || stored.hash!=m.hash || stored.bytes!=m.bytes || stored.rate!=m.rate || !stored.valid ||
+       !DayDelivery::loadWav(item.wav,audio,CLIP*RECORD_RATIO*sizeof(int16_t),disk) ||
        disk.rate!=m.rate || disk.bytes!=m.bytes || disk.hash!=m.hash){
       logLine("NIGHT_RECHECK_FAILED file=%s leave_for_scan=1",item.wav);
       ++spills;eraseAt(i);off();return;
@@ -155,7 +158,7 @@ inline void probe(){
   logLine("SESSION_RECOVERED version=1.0.17 clock_known=%d",clockKnown);
 }
 inline void perform(){
-  if(!sdMounted)probe();
+  if(!sdMounted && strncmp(folder,"/bench_",7))probe();
   if(job.audio){
     rotateNightLog();
     ok=persistClip(job);

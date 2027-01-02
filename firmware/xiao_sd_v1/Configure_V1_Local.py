@@ -20,6 +20,10 @@ def configure(sketch, config):
     # Keep SD primary and preserve all other project settings.
     if not re.search(r'constexpr bool FORCE_WIFI_ONLY\s*=\s*(?:false|!Recorder::device\.sd)\s*;',text):
         raise ValueError("Expected SD primary configuration; refusing to change destination automatically.")
+    if "!Recorder::device.sd" in text:
+        profile=sketch.with_name("RecorderProfile.h").read_text(encoding="utf-8-sig")
+        if not re.search(r"^#define RECORDER_PROFILE V1$",profile,re.M):
+            raise ValueError("The private V1 installer requires the default V1 profile.")
     previous=Path.home()/"Documents/ChatGPT/Bat Monitor/XiaoSD_v1.0.10/xiao_bat_overnight/xiao_bat_overnight.ino"
     if previous.is_file():
         for key in ["SITE_LATITUDE","SITE_LONGITUDE"]:

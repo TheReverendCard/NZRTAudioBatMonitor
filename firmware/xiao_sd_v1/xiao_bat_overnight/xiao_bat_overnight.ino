@@ -6,6 +6,9 @@
 #include <Arduino.h>
 #include "V1USB.h"
 #include "RecorderProfile.h"
+#if !ARDUINO_USB_MODE && !ARDUINO_USB_CDC_ON_BOOT
+static_assert(V1USB::micSupported() && V1USB::exportSupported(),"TinyUSB audio and MSC required in the field build");
+#endif
 
 // ======================== USER SETTINGS ========================
 const char *WIFI_SSID = "YOUR_WIFI_NAME";
@@ -504,7 +507,7 @@ bool useDestination() {
   if(!FORCE_WIFI_ONLY && !Resilience::latched && !storageFault && sdMounted) {
     wifiOnly=false;return true;
   }
-  if(!Resilience::ready)return false;
+  if(!Resilience::ready && !backupConfigured())return false;
   if(logFile)logFile.close();
   if(sdMounted)SDTrace::action(SDTrace::UNMOUNT,[](){SD.end();});sdMounted=false;
   if(!wifiOnly)Resilience::record(backupConfigured()?"MODE WIFI_ONLY SD writes disabled":"MODE METADATA_ONLY no durable audio sink");
@@ -554,6 +557,7 @@ void printStatus() {
   Serial.printf("V1_TIMING retry_streak=%u retry_base_s=%u max_retry_s=%u guard_s=%u drain_s=%u folder_limit=%u\n",
     unsigned(deliveryNoProgress),unsigned(DeliveryPlan::retrySeconds(0)),unsigned(DeliveryPlan::retrySeconds(255)),
     unsigned(PRE_NIGHT_WAKE_SECONDS),unsigned(DELIVERY_DRAIN_SECONDS),unsigned(DeliveryPlan::NIGHT_FOLDER_CLIPS));
+  Serial.println("Extended lines while idle: !utc <Unix milliseconds> | !policy <P1,...> | !export");
   Serial.println("Commands while idle: s=status l=journal w=send journal c=10s capture test t=storage test b=90s full-stack test u=upload bench WAVs R=clear SD latch");
 }
 void extendedCommand(const char *line){
@@ -580,13 +584,15 @@ void extendedCommand(const char *line){
   }
   Serial.println("COMMAND_REJECTED");
 }
+static bool extendedInProgress=false;
+static uint32_t commandStart=0;
 void serviceSerial() {
   if(micRunning || EventUpload::busy())return;
   static bool wasConnected=false;
   static uint32_t lastPrint=0;
   bool connected=bool(Serial),request=false;
   while(!EventUpload::busy() && Serial.available()) {
-    static bool extended=false;
+    bool &extended=extendedInProgress;
     static char line[96];
     static size_t used=0;
     char c=Serial.read();
@@ -601,12 +607,12 @@ void serviceSerial() {
       }
       continue;
     }
-    if(c=='!'){extended=true;used=0;continue;}
+    if(c=='!'){extended=true;commandStart=millis();used=0;continue;}
     if(c=='s'||c=='S'||c=='?')request=true;
     if(c=='l')Serial.print(Resilience::journal());
     if(c=='w')Serial.println(uploadJournal()?"JOURNAL_UPLOAD_OK":"JOURNAL_UPLOAD_FAILED_OR_DISABLED");
     if(c=='t' && Recorder::device.sd && !sdMounted)storageSelfTest();
-    if(c=='c')captureTest();
+    if(c=='c' && clip && ring)captureTest();
     if(c=='b')fullStackTest();
     if(c=='u')deliveryTest();
     if(c=='R' && Recorder::device.sd && !sdMounted && Resilience::recover()){storageFault=false;sessionFailed=false;bootTestDone=false;Serial.println("RECOVERY_ARMED: startup verification will run before recording");}
@@ -667,14 +673,14 @@ bool syncClockForDelivery(bool holdConnection) {
   if(holdConnection)WiFi.setScanMethod(WIFI_FAST_SCAN);
   uint32_t start=millis();
   while(!V1USB::active() && WiFi.status()!=WL_CONNECTED && uint32_t(millis()-start)<20000){serviceSerial();pattern(4,2000);delay(50);}
-  if(WiFi.status()==WL_CONNECTED) {
+  if(!V1USB::active() && WiFi.status()==WL_CONNECTED) {
     sntp_set_time_sync_notification_cb(timeAvailable);
     // configTzTime restarts SNTP so each attempt requests a fresh update.
     configTzTime(NZ_TIMEZONE,"pool.ntp.org","time.cloudflare.com","time.google.com");
     start=millis();while(!V1USB::active() && !syncNotification.load() && uint32_t(millis()-start)<15000){serviceSerial();pattern(4,2000);delay(50);}
   }
   esp_sntp_stop();
-  if(syncNotification.load() && backupConfigured() && (!hadClock || preNightSyncStart>time(nullptr)+15))
+  if(!V1USB::active() && syncNotification.load() && backupConfigured() && (!hadClock || preNightSyncStart>time(nullptr)+15))
     EventUpload::checkConnected();
   if(!holdConnection || WiFi.status()!=WL_CONNECTED){
     WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);delay(100);
@@ -1102,7 +1108,7 @@ bool persistClip(const Recorder::Completed &j) {
   timing.totalUs=esp_timer_get_time()-start;
   lastClipSave=timing;
   logLine("CLIP kind=%s reason=%s start_est_utc_us=%lld start_est_boot_us=%llu duration_seconds=%.6f trigger_read_end_utc_us=%lld candidates=%u peak_hp_rms=%.3f threshold_rms=%.3f clipped_since_trigger=%u save_us=%llu",kind,reason,(long long)utcUs(clipStartUs),(unsigned long long)clipStartUs,double(clipCount)/PCM_SAMPLE_RATE_HZ,(long long)(triggerUs?utcUs(triggerUs):0),(unsigned)(candidatesInClip),sqrtf(clipPeakPower),sqrtf(thresholdPower),(unsigned)(clipped-clippedAtClipStart),(unsigned long long)timing.totalUs);
-  logLine("SAVE_TIMING kind=%s sd_status=%s wifi_ack=%d sd_write_verify_us=%llu wifi_connect_us=%llu wifi_upload_us=%llu wifi_disconnect_us=%llu total_processing_us=%llu full_capture_gap_logged_separately=1",kind,sdStatus,backupOK,
+  logLine("SAVE_TIMING kind=%s sd_status=%s wifi_ack=%d background=%d sd_write_verify_us=%llu wifi_connect_us=%llu wifi_upload_us=%llu wifi_disconnect_us=%llu total_processing_us=%llu",kind,sdStatus,backupOK,background,
      (unsigned long long)timing.sdUs,(unsigned long long)timing.wifiConnectUs,(unsigned long long)timing.wifiUploadUs,
      (unsigned long long)timing.wifiDisconnectUs,(unsigned long long)timing.totalUs);
   if(!strcmp(kind,"event"))eventClips++;else periodicClips++;
@@ -1159,7 +1165,7 @@ bool startupRecording() {
 }
 bool monitorNight(time_t sunrise) {
   Writer::ok=true;
-  const bool background=EventUpload::workerHandle && strncmp(folder,"/bench_",7)!=0;
+  const bool background=EventUpload::workerHandle!=nullptr;
   if(!calibrate())return false;
   logLine("MONITOR_START utc_us=%lld",(long long)utcUs(esp_timer_get_time()));logFile.flush();
   if(!useDestination())return false;
@@ -1291,7 +1297,7 @@ bool sleepUntil(time_t wake,bool forceForTest) {
   if(V1USB::active() || (Serial && !forceForTest))return false;
   // Never enter sleep with an open recording or log. Morning closeSession()
   // flushes/closes the log and SD before this path can be reached.
-  if(EventUpload::busy() || micRunning || sdMounted || logFile)return false;
+  if(EventUpload::busy() || EventUpload::writing.load() || micRunning || sdMounted || logFile)return false;
   stopMic();esp_sntp_stop();WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);
   SPI.end();
   retainedSleep=RecorderSleep::Checkpoint{};
@@ -1399,13 +1405,13 @@ void setup() {
   wakePlan=0;
   if(!resumedFromSleep){deliveryNextEpoch=0;morningSyncPending=false;deliveryAuditWeek=-1;deliveryNoProgress=0;}
   if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.17 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
-  WiFi.persistent(false);WiFi.mode(WIFI_OFF);
-  DayLink::listen();
+  if(Recorder::device.wifi){WiFi.persistent(false);WiFi.mode(WIFI_OFF);DayLink::listen();}
+  if(!Recorder::device.sd && !Recorder::device.wifi){buildFilters();return;}
   ring=(int16_t*)heap_caps_malloc(PRE*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
   clip=(int16_t*)heap_caps_malloc(CLIP*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
   fatalConfig=!ring || !clip || SITE_LATITUDE< -65 || SITE_LATITUDE>65 || SITE_LONGITUDE< -180 || SITE_LONGITUDE>180 || MAX_CLIP_SECONDS<10;
   EventUpload::writeJob=Writer::perform;
-  if(!fatalConfig && (Recorder::device.sd || Recorder::device.wifi))EventUpload::begin(backupConfigured());
+  if(!fatalConfig)EventUpload::begin(backupConfigured());
   buildFilters();delay(1500);
   if(fatalConfig && Serial)Serial.println("CONFIG FAULT: check OPI PSRAM and site settings.");
 }
@@ -1416,11 +1422,14 @@ void loop() {
   if((Serial || powerFault || V1USB::active()) && !requestActiveCpu()){showFault();delay(50);return;}
   serviceSerial();
   if(EventUpload::busy())return;
+  if(extendedInProgress && Serial && uint32_t(millis()-commandStart)<1000){delay(5);return;}
   // Only an open audio stream selects the microphone. At night readBlock
   // already mirrors the live samples while the recorder is active.
   if(V1USB::active()){
     if(startMic()){
-      while(V1USB::active() && readBlock()){}
+      while(V1USB::active() && readBlock()){
+        if(Serial && Serial.available() && Serial.read()=='s')V1USB::status();
+      }
       stopMic();led(false);
     }else delay(100);
     return;
@@ -1734,7 +1743,7 @@ void fullStackTest() {
   bool ok=openSession("bench",begin,end);
   if(ok){ok=enterAudible();stopMic();if(ok)ok=monitorNight(end);}
   closeSession(ok?"fullstack_complete":"fullstack_failed");
-  bool passed=ok && !Resilience::latched && !storageFault && lastClipSave.sdOK && periodicClips>0 && lastCompletedGapUs>0 && captureErrors==0;
+  bool passed=ok && !Resilience::latched && !storageFault && lastClipSave.sdOK && periodicClips>0 && EventUpload::workerHandle && !gapNumber && captureErrors==0;
   Serial.printf("FULLSTACK_DONE pass=%d periodic=%u events=%u samples=%llu capture_errors=%u conversion_over_budget=%u completed_gap_seconds=%.6f last_gap_seconds=%.6f last_sd_seconds=%.6f sd_latched=%d folder=%s\n",passed,unsigned(periodicClips),unsigned(eventClips),(unsigned long long)totalSamples,unsigned(captureErrors),unsigned(overBudget),double(gapTotalUs)/1e6,double(lastCompletedGapUs)/1e6,double(lastClipSave.sdUs)/1e6,Resilience::latched,folder);
   printStatus();
 }

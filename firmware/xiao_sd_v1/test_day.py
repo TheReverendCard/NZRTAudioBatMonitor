@@ -269,5 +269,5 @@ if __name__=='__main__':
 # This is also the CI entry point for the delivery simulations.
 if __name__ == "__main__":
     import sys
-    for suite in ("test_transport.py", "test_rejoin.py", "test_hybrid.py", "test_event_priority.py", "remote/test_remote.py"):
+    for suite in ("test_transport.py", "test_rejoin.py", "test_hybrid.py", "test_event_priority.py", "remote/test_remote.py", "test_settings.py", "test_usb.py", "test_monitor.py", "test_writer.py", "remote/test_v1_policy.py"):
         subprocess.run([sys.executable, "-B", str(root / suite)], check=True)

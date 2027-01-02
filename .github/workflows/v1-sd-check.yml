@@ -28,4 +28,14 @@ jobs:
           arduino-cli core update-index --additional-urls "$index"
           arduino-cli core install esp32:esp32@4.0.0 --additional-urls "$index"
       - name: Compile XIAO ESP32-S3 with OPI PSRAM
-        run: arduino-cli compile --jobs 2 --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,USBMode=default,CDCOnBoot=cdc,MSCOnBoot=default,DFUOnBoot=default xiao_bat_overnight
+        run: |
+          board=esp32:esp32:XIAO_ESP32S3:PSRAM=opi,USBMode=default,CDCOnBoot=cdc,MSCOnBoot=default,DFUOnBoot=default
+          sketch=xiao_bat_overnight
+          arduino-cli compile --jobs 2 --fqbn "$board" "$sketch"
+          # Change only the temporary checkout. Use the same board cache.
+          for kind in LocalSD Network Microphone; do
+            echo "Checking $kind"
+            sed -i "s/^#define RECORDER_PROFILE .*/#define RECORDER_PROFILE $kind/" "$sketch/RecorderProfile.h"
+            grep -qx "#define RECORDER_PROFILE $kind" "$sketch/RecorderProfile.h"
+            arduino-cli compile --jobs 2 --fqbn "$board" "$sketch"
+          done

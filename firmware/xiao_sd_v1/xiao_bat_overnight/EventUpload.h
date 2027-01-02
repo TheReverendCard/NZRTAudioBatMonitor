@@ -56,7 +56,10 @@ inline void apply(Mode requested) {
   if(!p.begin("v1delivery",false)){Serial.println("V1_MODE storage_unavailable");return;}
   bool stored=p.putUChar("timing",uint8_t(requested))==1;
   p.end();
-  if(stored)policy.mode=requested;
+  if(stored){
+    policy.mode=requested;
+    Settings::current.mode=requested==Mode::Morning?Settings::Mode::Morning:Settings::Mode::Near;
+  }
   Serial.printf("V1_MODE persisted=%d mode=%s\n",stored,Hybrid::label(policy.mode));
 }
 inline Mode fetch(Mode current) {
