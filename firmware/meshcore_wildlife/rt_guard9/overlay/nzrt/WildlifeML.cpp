@@ -86,7 +86,8 @@ std::atomic<bool> inferenceEnabled{true},loadRequest{false};
  void loadStop();
  constexpr size_t CLIP_SLOTS=5;
  RtPass::Policy passPolicy;
- uint32_t continuationSeq=0x40000000UL;
+ RtPass::ClipSequence fieldCaptureSeq;
+ uint32_t passDecisionGroup=0; bool passStrong=false;
  std::atomic<uint32_t> continuationCount{0}, continuationPressure{0}, continuationRollover{0};
  bool continuationAdmission=false; unsigned continuationOrdinal=0; uint32_t continuationParent=0;
  Clip clips[CLIP_SLOTS];int16_t* ring=nullptr;size_t ringAt=0,ringN=0;
@@ -585,14 +586,19 @@ void trigger(uint32_t run,uint32_t seq,uint32_t at) {
  for(auto& c:clips){uint8_t expected=FREE;
   portENTER_CRITICAL(&modelGate);bool claimed=!mutating&&c.state.compare_exchange_strong(expected,FILLING);portEXIT_CRITICAL(&modelGate);
   if(!claimed)continue;
-  requestedClipSeq = seq;
+  uint32_t captureSeq=seq;
+  if(!loadInject && !benchRaw.load() && !loadActive.load()){
+    captureSeq=fieldCaptureSeq.admit(seq,continuationAdmission);
+    if(!captureSeq){c.state.store(FREE);triggerReason="sequence_exhausted";++skipped;return;}
+  }
+  requestedClipSeq = captureSeq;
   triggerReason=wavEnabled.load()?"armed":"score_only";
   c.loadProbe=loadInject;
    c.passOrdinal=continuationAdmission?continuationOrdinal:1; c.continuationParent=continuationAdmission?continuationParent:0; c.passQueued=false;c.passPressure=false;
   // Exercise the ordinary upload route on alternate forced probes as well.
   // Both routes retain equipment-test labels and the same capture/scoring work.
   c.equipmentTest=loadActive.load() && (!loadInject || !(seq&1u));
-  c.passCfg=WildlifeDetector::passCurrent();c.test=false;c.rawBench=benchRaw.load() && wavEnabled.load();c.n=PRE;c.run=run;c.seq=seq;c.trigger=at;c.start=at-250;c.valid=true;c.active=activeMode.load();c.wav=wavEnabled.load();c.attempts=0;
+  c.passCfg=WildlifeDetector::passCurrent();c.test=false;c.rawBench=benchRaw.load() && wavEnabled.load();c.n=PRE;c.run=run;c.seq=captureSeq;c.trigger=at;c.start=at-250;c.valid=true;c.active=activeMode.load();c.wav=wavEnabled.load();c.attempts=0;
   if (c.loadProbe || c.equipmentTest || c.rawBench || benchRaw.load()) { c.span={}; spans.gap(); }
   else c.span=spans.accept(run,pcmCount-PRE,TOTAL,c.start);
   // Same DSP task owns pcm() and trigger(); no concurrent producer observes filling until return.
@@ -621,16 +627,15 @@ void passTick(uint32_t run,uint32_t at,bool credible){
     if(!parent->passPressure){parent->passPressure=true;++continuationPressure;}
     return;
   }
-  // Original detector identities remain untouched. Reserve a disjoint sequence
-  // namespace solely for continuation chunks; ordinary trigger metadata still
-  // references the actual clip that covers each onset.
-  if(continuationSeq>=0x7fffffffUL)return;
+  // Maintain monotonic capture sequence IDs even when ordinary triggers follow
+  // a continuation. Detector event sequence remains unchanged; clip_owner_seq
+  // records the actual captured clip. This preserves receiver ordering.
   unsigned ordinal=passPolicy.next(parent->passOrdinal);
   uint32_t saved=requestedClipSeq; const char* reason=triggerReason;
   continuationAdmission=true; continuationOrdinal=ordinal; continuationParent=parent->seq;
-  trigger(run,++continuationSeq,at);
+  trigger(run,0,at);
   continuationAdmission=false;
-  if(requestedClipSeq==continuationSeq){
+  if(requestedClipSeq){
     parent->passQueued=true;++continuationCount;
     if(ordinal==1)++continuationRollover;
   }else if(!parent->passPressure){parent->passPressure=true;++continuationPressure;}
@@ -749,6 +754,18 @@ static void finishDecision(Clip& c) {
  const tiers::Mode mode=c.shadowMode;
  const bool field=c.span.order && c.captureComplete && mode!=tiers::Legacy;
  auto d=tiers::scoredDecision(field && !c.fallback && c.shadowValid,c.shadow,mode);
+ // Ordered decisions preserve quiet context after a strong hit in this
+ // bounded pass; ordinary captures and rollover reset the tail allowance.
+ bool tailProtected=false;
+ if(c.span.order){
+   if(passDecisionGroup!=c.span.group || c.passOrdinal==1 || !c.continuationParent)
+     passStrong=false;
+   passDecisionGroup=c.span.group;
+   if(tiers::live(mode) && RtPass::keepTail(c.continuationParent!=0,c.passOrdinal,passStrong) && !d.upload){
+     d.upload=true;tailProtected=true;
+   }
+   if(d.alert)passStrong=true;
+ }
  const bool first=c.span.order && alerts.consume(c.span,d.alert);
  if (field) {
    if (d.known) ++counts.scored; else ++counts.unknown;
@@ -770,13 +787,13 @@ static void finishDecision(Clip& c) {
    char line[544];
    snprintf(line,sizeof(line),
      "NZRT TIERS version=G7T1 session=%08lx run=%lu seq=%lu group=%lu utc=%lu mode=%s valid=%u pulse=%.6f v3_peak=%ld v3_onsets_shadow=%u wav=%s hit=%u first_hit=%u elapsed_us=%lu reason=%s"
-     " pulse_kind=%s pulse_lb=%.6f pm_blocks=%u queue_us=%lu v3_us=%lu pm_us=%lu decision_us=%lu worker_reason=%s",
+     " pulse_kind=%s pulse_lb=%.6f pm_blocks=%u queue_us=%lu v3_us=%lu pm_us=%lu decision_us=%lu worker_reason=%s tail_protected=%u",
      (unsigned long)session,(unsigned long)c.run,(unsigned long)c.seq,(unsigned long)c.span.group,
      (unsigned long)utc,tiers::name(mode),unsigned(d.known),c.shadow.fullPulse(),(long)c.shadow.peak,
      unsigned(c.shadow.onsets),action,unsigned(d.alert),unsigned(first),(unsigned long)c.shadowUs,
      c.fallback?"release_deadline":c.shadowReason,
      c.shadow.pulseKind(),c.shadow.lowerPulse(),c.shadow.blocks,(unsigned long)c.shadowWaitUs,
-     (unsigned long)c.shadow.v3Us,(unsigned long)c.shadow.pulseUs,(unsigned long)decisionUs,c.shadowReason);
+     (unsigned long)c.shadow.v3Us,(unsigned long)c.shadow.pulseUs,(unsigned long)decisionUs,c.shadowReason,unsigned(tailProtected));
    note(line);
  }
  c.hold=false;

@@ -4,6 +4,17 @@
 #include <cmath>
 #include "WildlifeScoring.h"
 int main(){
+ RtPass::ClipSequence ids;
+ assert(ids.admit(100,false)==100);
+ assert(ids.admit(0,true)==101);
+ assert(ids.admit(101,false)==102);
+ assert(ids.admit(105,false)==105);
+ assert(ids.admit(0,true)==106);
+ assert(ids.admit(106,false)==107);
+ assert(!RtPass::keepTail(false,2,true));
+ assert(!RtPass::keepTail(true,1,true));
+ assert(!RtPass::keepTail(true,2,false));
+ assert(RtPass::keepTail(true,2,true));
  RtPass::Policy p; assert(!p.eligible(1620,1620,5,1));
  p.evidence(1500,true); assert(p.eligible(1620,1620,2,1));
  assert(!p.eligible(1620,1620,1,1));assert(!p.eligible(1750,1750,3,1));
