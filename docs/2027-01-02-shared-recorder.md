@@ -1,10 +1,24 @@
 # Shared recorder firmware and V1 delivery proposal
 
-2 January 2027 NZDT.  See the [1.0.18 implementation and bench checklist](../firmware/xiao_sd_v1/README.md).  The proposal and historical replay below preserve the original basis for testing.
+2 January 2027 NZDT.  See the [1.0.19 implementation and bench checklist](../firmware/xiao_sd_v1/README.md).  The proposal and historical replay below preserve the original basis for testing.
 
 ## Current handoff
 
-### V1 1.0.18 USB and daylight repair
+### 1.0.18 on the bench, 1.0.19 staged
+
+On 2 January the known application is 1.0.18.  Its fresh post-NTP status passed with near-event delivery.  The PC received advancing, non-flat mono PCM16 at 192 kHz exclusive and 48 kHz shared, 201 callbacks per test and no flags.  Neither this test nor Windows resampling confirms the phone path or ultrasonic bandwidth.  Automatic daylight scans yielded to USB after 174, 773 and 411 receipt checks.  The final 15:45:12 NZDT result completed 1,870 checks in 26 folders in 294 seconds with no failed or pending work.  V1 remained on the application port.  Those checks exclude bench folders.
+
+The 90-second daytime test beginning 15:32:42 NZDT reported a periodic WAV, six event WAVs, 7,857,664 accepted detector samples (81.850667 seconds), no capture or conversion overruns and no latched SD fault.  It failed the continuous listening requirement.  Completed gaps totalled 3.882342 seconds including the conservative DMA margin.  The remainder of the 90 seconds also includes setup, clock rounding and about 3.003 seconds of calibration.  The last SD operation took 3.253292 seconds.  The helper stopped before requesting either bench upload.  No matching receiver copies were found.  Keep the original card.
+
+The bench uses the production capture loop but skips live uploads and pulse scoring.  A busy writer could make 1.0.18 stop the sampler even at an ordinary event tail.  The summary does not supply individual gap reasons.  Windows registered the V1 SD Recovery disk after a read-only export request.  Initial log capture failed.  The specific bench session log was still unavailable at handoff.  The revised read-only helper checks the full status, reports drive visibility and handles file read errors separately.  Reset exits the one-shot storage mode.  The next recording test can proceed without the prior log.  SD export remains unqualified.
+
+The [1.0.19 change](../firmware/xiao_sd_v1/README.md) holds the original clip endpoint, continues sampling while space remains, restores that endpoint after a quiet wait and keeps an intervening retrigger in the same event.  It retains the explicit pressure stop at buffer capacity, the detector, SD verification and the zero-gap gate.  The private bench tool also keeps timing diagnostics locally when it sees a failed run.  No changes were made to the receiver or the card format.
+
+Windows tests and [all four Arduino builds](https://github.com/TheReverendCard/NZRTAudioBatMonitor/actions/runs/53237140581) passed.  A separate deterministic replay varied the first save delay (580 to 1,810 detector blocks, eight values) and one subsequent trigger (ten block positions) through both production loops.  Of 80 cases, 42 paused on 1.0.18 and two on 1.0.19.  Both remaining cases had a 9.653-second write and an event within 134 ms of the periodic clip ending.  The half-second pretrigger counts against the ten-second capacity.  This deliberately chosen timing grid measures neither field frequency nor a guaranteed improvement on this card.
+
+Next, verify 1.0.19 on the actual card.  Both new and older bench folders can be delivered by the first explicit upload.  Require a gap-free capture, matching WAVs and receipts, zero repeated transfers and the final idle response.  If it fails, inspect wait counts, cap stops, save durations and the per-session local diagnostics before changing detection settings.
+
+### V1 1.0.18 USB and daylight repair history
 
 On 2 January the installed version remained **1.0.17**.  The [1.0.18 candidate](../firmware/xiao_sd_v1/README.md) is staged separately.  No production receiver, policy, notification, V2 or V3 changes.  Keep the original card and installer.  Recording sensitivity, near-event delivery, the audio descriptor, PDM sample processing and no-card policy are unchanged.
 
