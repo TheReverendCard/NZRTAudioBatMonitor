@@ -1,8 +1,14 @@
 # Shared recorder firmware and V1 delivery proposal
 
-2 January 2027 NZDT.  Design note and replay results only.  Changes below are proposed unless marked installed.
+2 January 2027 NZDT.  See the [1.0.17 implementation and bench checklist](../firmware/xiao_sd_v1/README.md).  The proposal and historical replay below preserve the original basis for testing.
 
-## Installed baseline
+## Current handoff
+
+The last verified installed V1 is 1.0.16.  Its daylight no-card suppression is retained.  The 1.0.17 candidate adds dual-buffer storage and delivery, sample-contiguous rollover where the second buffer is available, age-aware priority and quiet-interval retries, verified remount recovery, offline timing, manual USB time, 192 kHz USB microphone, exclusive read-only SD export and four XIAO capability profiles.  Retain the reference V1 detector and immediate delivery default.  Benchmark with the dedicated 90-second test and a spare card, then compare overnight coverage and energy.  The recorder, receiver adapter and watcher have separate installation states.
+
+The optional [policy adapter](../firmware/xiao_sd_v1/remote/V1_POLICY.md) and [whole-clip watcher](../tools/receiver-shadow/README.md) are prepared.  They require local deployment for remote settings and explicit live receipts.  Keep alerts disarmed unless enabled for the device.  The hardware trials, V2 and V3 porting, BLE provisioning and authenticated OTA remain open.  This branch does not change live services or either of those recorders.
+
+## Historical 1.0.15 baseline
 
 V1 already runs as an autonomous monitor on ordinary USB power with no battery.  Preserve that behaviour across profiles.  A power supply alone does not open a USB audio stream.  Presenting V1 to a computer or phone as a USB microphone is separate work.
 

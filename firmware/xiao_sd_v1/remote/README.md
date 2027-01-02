@@ -1,3 +1,5 @@
+For 1.0.17 use the [versioned policy adapter](V1_POLICY.md).  The information below describes the earlier timing-only protocol and rollback path.
+
 # Optional upload timing for V1 1.0.15
 
 The recorder can run without this receiver change.  A fresh V1 configuration defaults to near-event delivery.  Morning delivery remains available for the SD backlog.  A failed poll or missing override keeps the stored selection.
