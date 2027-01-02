@@ -19,7 +19,15 @@ jobs:
       - run: pipx install platformio
       - run: |
           git clone https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore
-          cp firmware/meshcore_wildlife/rt_guard9/V2Local.example.h /tmp/V2Local.h
+          # Synthetic compile-only settings, never used for deployment.
+          cat > /tmp/V2Local.h <<'EOF'
+          #pragma once
+          #define V2_ADMIN_PASSWORD "ci-only"
+          #define V2_RECEIVER_URL ""
+          #define V2_RECEIVER_TOKEN ""
+          #define V2_SITE_LATITUDE 0.0
+          #define V2_SITE_LONGITUDE 0.0
+          EOF
           python3 firmware/meshcore_wildlife/rt_guard9/prepare.py /tmp/meshcore /tmp/V2Local.h /tmp/rt-pass15
           cd /tmp/rt-pass15
           pio run -e NZRT_Xiao_S3_WIO_wildlife_repeater
