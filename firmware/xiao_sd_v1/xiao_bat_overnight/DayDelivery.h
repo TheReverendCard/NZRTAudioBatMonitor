@@ -31,11 +31,58 @@ inline bool readMeta(const char *path,Meta &m){char text[180],extra;unsigned r,b
 inline bool writeMeta(const char *relative,const Meta &m){char path[220],text[180];int n=snprintf(path,sizeof(path),"/sd%s.upload",relative);if(n<0 || n>=int(sizeof(path)))return false;formatMeta(text,sizeof(text),m);return atomicText(path,text);}
 inline uint32_t le32(const uint8_t *p){return uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);}
 inline uint16_t le16(const uint8_t *p){return uint16_t(p[0])|(uint16_t(p[1])<<8);}
-inline bool fullRead(int fd,uint8_t *p,size_t n){while(n){ssize_t r=::read(fd,p,n);if(r<=0)return false;p+=r;n-=r;}return true;}
+// Latch even a short request during a scan.  Finish closing any open handles
+// and let the owner unmount the card before servicing serial or USB audio.
+struct Interrupt {
+  bool (*requested)()=nullptr;
+  bool latched=false;
+  bool poll(){
+    if(!latched && requested)latched=requested();
+    return latched;
+  }
+};
+inline bool fullRead(int fd,uint8_t *p,size_t n,Interrupt *stop=nullptr){
+  while(n){
+    if(stop && stop->poll())return false;
+    ssize_t r=::read(fd,p,n);if(r<=0)return false;
+    p+=r;n-=r;
+  }
+  return true;
+}
 // Filenames carry UTC even if the metadata sidecar was lost during reset.
 // Convert manually rather than mktime (firmware TZ is NZ local time).
 inline int64_t filenameUtc(const char *path){const char *name=strrchr(path,'/');name=name?name+1:path;const char *p=strchr(name,'_');if(!p)return 0;int y,m,d,H,M,S;char z;if(sscanf(p+1,"%4d%2d%2dT%2d%2d%2d%c",&y,&m,&d,&H,&M,&S,&z)!=7 || z!='Z'||y<2020||y>2100||m<1||m>12||d<1||d>31||H>23||M>59||S>59)return 0;const int mdays[]={31,28,31,30,31,30,31,31,30,31,30,31};auto leap=[](int a){return a%4==0&&(a%100!=0||a%400==0);};if(d>mdays[m-1]+(m==2&&leap(y)))return 0;int64_t days=0;for(int a=1970;a<y;a++)days+=365+leap(a);for(int a=1;a<m;a++)days+=mdays[a-1]+(a==2&&leap(y));days+=d-1;return (days*86400+H*3600+M*60+S)*1000000LL;}
-inline bool loadWav(const char *path,uint8_t *pcm,size_t cap,Meta &m){int fd=::open(path,O_RDONLY);if(fd<0)return false;uint8_t h[44];struct stat st;bool ok=::fstat(fd,&st)==0 && fullRead(fd,h,44);if(ok){m.rate=le32(h+24);m.bytes=le32(h+40);ok=!memcmp(h,"RIFF",4)&&!memcmp(h+8,"WAVEfmt ",8)&&!memcmp(h+36,"data",4)&&le32(h+16)==16&&le16(h+20)==1&&le16(h+22)==1&&le16(h+34)==16&&(m.rate==96000||m.rate==192000)&&le32(h+28)==m.rate*2&&le16(h+32)==2&&m.bytes&&!(m.bytes%2)&&m.bytes<=cap&&le32(h+4)==m.bytes+36&&st.st_size==off_t(m.bytes+44);}auto &block=Resilience::ioScratch;size_t offset=0;uint64_t longest=0;uint64_t began=esp_timer_get_time();while(ok&&offset<m.bytes){size_t n=min(sizeof(block),size_t(m.bytes-offset));uint64_t t=esp_timer_get_time();ok=fullRead(fd,block,n);uint64_t us=esp_timer_get_time()-t;if(us>longest)longest=us;if(ok){memcpy(pcm+offset,block,n);offset+=n;if((offset&65535)==0)delay(1);}}if(::close(fd)!=0)ok=false;if(ok)m.hash=Resilience::fnv(pcm,m.bytes);Serial.printf("DAY_DELIVERY_READ bytes=%u total_us=%llu max_block_us=%llu success=%d\n",unsigned(offset),(unsigned long long)(esp_timer_get_time()-began),(unsigned long long)longest,ok);return ok;}
+inline bool loadWav(const char *path,uint8_t *pcm,size_t cap,Meta &m,Interrupt *stop=nullptr){
+  if(stop && stop->poll())return false;
+  int fd=::open(path,O_RDONLY);
+  if(fd<0)return false;
+  uint8_t h[44];struct stat st;
+  bool ok=::fstat(fd,&st)==0 && fullRead(fd,h,44,stop);
+  if(ok){
+    m.rate=le32(h+24);m.bytes=le32(h+40);
+    ok=!memcmp(h,"RIFF",4)&&!memcmp(h+8,"WAVEfmt ",8)&&!memcmp(h+36,"data",4)&&
+       le32(h+16)==16&&le16(h+20)==1&&le16(h+22)==1&&le16(h+34)==16&&
+       (m.rate==96000||m.rate==192000)&&le32(h+28)==m.rate*2&&le16(h+32)==2&&
+       m.bytes&&!(m.bytes%2)&&m.bytes<=cap&&le32(h+4)==m.bytes+36&&st.st_size==off_t(m.bytes+44);
+  }
+  auto &block=Resilience::ioScratch;
+  size_t offset=0;uint64_t longest=0;
+  uint64_t began=esp_timer_get_time();
+  while(ok&&offset<m.bytes){
+    size_t n=min(sizeof(block),size_t(m.bytes-offset));
+    uint64_t t=esp_timer_get_time();
+    ok=fullRead(fd,block,n,stop);
+    uint64_t us=esp_timer_get_time()-t;
+    if(us>longest)longest=us;
+    if(ok){memcpy(pcm+offset,block,n);offset+=n;if((offset&65535)==0)delay(1);}
+  }
+  if(::close(fd)!=0)ok=false;
+  if(stop && stop->poll())return false;
+  if(ok)m.hash=Resilience::fnv(pcm,m.bytes);
+  Serial.printf("DAY_DELIVERY_READ bytes=%u total_us=%llu max_block_us=%llu success=%d\n",
+                unsigned(offset),(unsigned long long)(esp_timer_get_time()-began),(unsigned long long)longest,ok);
+  return ok;
+}
 inline void receiptText(char *b,size_t n,uint32_t bytes,uint32_t hash){snprintf(b,n,"XSD_ACK1 %u %08lx\n",bytes,(unsigned long)hash);}
 // A valid durable receipt records the exact size/hash previously ACKed. Check
 // the current WAV size as well. Corrupted or missing markers are retried.
@@ -59,13 +106,13 @@ inline bool activity(const char *url,const char *token,const char *wav,const Met
 inline bool deliverActivity(const char *url,const char *token,const char *wav,const Meta &meta,bool bench,int *code){if(bench||!isEvent(wav)||!meta.valid)return true;char p[240];if(!addSuffix(p,sizeof(p),wav,".activity.acked"))return false;if(exactText(p,ACTIVITY_ACK))return true;return activity(url,token,wav,meta,code)&&atomicText(p,ACTIVITY_ACK);}
 // Commit the folder only after a separate, read-only check. A timeout
 // preserves the pending state, even in the middle of an old weekly audit.
-inline bool reconcile(const char *dir,bool bench,time_t deadline, unsigned &verified, uint64_t &lastProgress) {
+inline bool reconcile(const char *dir,bool bench,time_t deadline, unsigned &verified, uint64_t &lastProgress,Interrupt *stop=nullptr) {
   unsigned checked=0;
   DIR *d=::opendir(dir);
   if(!d)return false;
   bool ok=true;
   for(;;){
-    if(time(nullptr)>=deadline){ok=false;break;}
+    if((stop && stop->poll()) || time(nullptr)>=deadline){ok=false;break;}
     errno=0;
     struct dirent *f=::readdir(d);
     if(!f){if(errno)ok=false;break;}
@@ -75,6 +122,7 @@ inline bool reconcile(const char *dir,bool bench,time_t deadline, unsigned &veri
        !addSuffix(side,sizeof(side),wav,".upload")||
        !addSuffix(activityAck,sizeof(activityAck),wav,".activity.acked")||
        !hasReceipt(wav,ack)){ok=false;break;}
+    if(stop && stop->poll()){ok=false;break;}
     Meta m;
     if(!bench && isEvent(wav) && readMeta(side,m) && m.valid && !exactText(activityAck,ACTIVITY_ACK)){
       ok=false;break;
@@ -82,7 +130,7 @@ inline bool reconcile(const char *dir,bool bench,time_t deadline, unsigned &veri
     ++checked;
     lastProgress=esp_timer_get_time();  // finite, forward validation of actual receipts
   }
-  bool complete=::closedir(d)==0 && ok && time(nullptr)<deadline;
+  bool complete=::closedir(d)==0 && ok && time(nullptr)<deadline && !(stop && stop->poll());
   if(complete)verified+=checked;
   return complete;
 }
@@ -113,11 +161,23 @@ inline bool listNames(const char *dir, bool root, bool events, DeliveryPlan::Nam
 }
 
 inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,uint8_t *pcm,size_t cap,
-                 time_t deadline,uint32_t idleSeconds,bool bench,bool audit,Totals &t,void (*progress)()=nullptr){
+                 time_t deadline,uint32_t idleSeconds,bool bench,bool audit,Totals &t,void (*progress)()=nullptr,
+                 bool (*interrupted)()=nullptr){
   uint64_t lastProgress=esp_timer_get_time();
   bool abort=false;
+  Interrupt request{interrupted};
+  auto usbRequested=[&](){
+    if(!request.poll())return false;
+    t.stop="usb_requested";t.pending=true;abort=true;
+    return true;
+  };
+  if(usbRequested())return false;
   auto expired=[&](){
-    if(!abort && progress && time(nullptr)<deadline)progress();
+    if(usbRequested())return true;
+    if(!abort && progress && time(nullptr)<deadline){
+      progress();
+      if(usbRequested())return true;
+    }
     if(time(nullptr)>=deadline){t.stop="cutoff";abort=true;}
     else if(!abort && idleSeconds && uint64_t(esp_timer_get_time())-lastProgress>=uint64_t(idleSeconds)*1000000ULL){
       t.stop="no_progress";abort=true;
@@ -125,13 +185,20 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
     if(abort)t.pending=true;
     return abort;
   };
+  auto verified=[&](const char *dir){
+    bool ok=reconcile(dir,bench,deadline,t.acked,lastProgress,&request);
+    // A cancelled recheck must not invalidate an existing completion marker.
+    return !usbRequested() && ok;
+  };
   DeliveryPlan::Outage outage;
   auto observe=[&](int code){
+    if(usbRequested())return;
     if(WiFi.status()!=WL_CONNECTED){t.stop="wifi_disconnected";abort=true;}
     else if(outage.observe(code)){t.stop="receiver_unavailable";abort=true;}
     if(abort)t.pending=true;
   };
   auto notify=[&](const char *wav,const Meta &meta){
+    if(usbRequested())return false;
     int code=1; // unchanged if there was no HTTP operation
     bool ok=deliverActivity(journalUrl,token,wav,meta,bench,&code);
     if(code!=1)observe(code);
@@ -148,7 +215,10 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
       return notify(wav,saved);
     }
     Meta disk,meta;
-    if(!loadWav(wav,pcm,cap,disk)){Serial.printf("DAY_DELIVERY WAV_ERROR %s\n",wav);return false;}
+    if(!loadWav(wav,pcm,cap,disk,&request)){
+      if(!usbRequested())Serial.printf("DAY_DELIVERY WAV_ERROR %s\n",wav);
+      return false;
+    }
     if(readMeta(side,meta)){
       if(meta.rate!=disk.rate||meta.bytes!=disk.bytes||meta.hash!=disk.hash){
         Serial.printf("DAY_DELIVERY HASH_MISMATCH %s\n",wav);return false;
@@ -164,7 +234,7 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
     bool received=Resilience::post(clipUrl,token,nameOut,pcm,meta.bytes,meta.hash,!bench&&meta.valid,meta.utc,meta.rate,&code);
     observe(code);
     if(!received){
-      Serial.printf("DAY_DELIVERY NO_ACK %s\n",wav);
+      if(!usbRequested())Serial.printf("DAY_DELIVERY NO_ACK %s\n",wav);
       return false;
     }
     char receipt[140];receiptText(receipt,sizeof(receipt),meta.bytes,meta.hash);
@@ -173,9 +243,11 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
     if(isEvent(wav))t.triggeredSent++;else t.routineSent++;
     lastProgress=esp_timer_get_time();
     Serial.printf("DAY_DELIVERY ACK %s bytes=%u\n",wav,meta.bytes);
-    if(!bench && isEvent(wav) && meta.valid && expired())return false;
+    // Keep a positive receipt even when the host requested the device during the POST.
+    if(usbRequested() || (!bench && isEvent(wav) && meta.valid && expired()))return false;
     if(!notify(wav,meta)){
-      Serial.printf("DAY_DELIVERY ACTIVITY_NO_ACK %s\n",wav);return false;
+      if(!usbRequested())Serial.printf("DAY_DELIVERY ACTIVITY_NO_ACK %s\n",wav);
+      return false;
     }
     delay(1);
     return true;
@@ -235,7 +307,7 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
     t.folders++;
     const bool done=exactText(marker,DONE);
     if(done&&!audit){t.done++;continue;}
-    if(reconcile(dir,bench,deadline,t.acked,lastProgress)){
+    if(verified(dir)){
       if(done||atomicText(marker,DONE))t.done++;
       else {t.failed++;t.pending=true;}
       continue;
@@ -260,7 +332,7 @@ inline bool scan(const char *clipUrl,const char *journalUrl,const char *token,ui
       if(!deliver(dir,f->d_name)){clean=false;if(!abort || !strcmp(t.stop,"wifi_disconnected") || !strcmp(t.stop,"receiver_unavailable"))t.failed++;}
     }
     if(::closedir(session)!=0){clean=false;t.failed++;}
-    if(clean && !expired() && reconcile(dir,bench,deadline,t.acked,lastProgress)){
+    if(clean && !expired() && verified(dir)){
       if(atomicText(marker,DONE))t.done++;else{t.failed++;t.pending=true;}
     }else t.pending=true;
   }

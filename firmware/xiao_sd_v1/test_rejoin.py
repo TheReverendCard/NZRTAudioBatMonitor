@@ -28,7 +28,7 @@ def source():
         between(link, "inline void prepareStation()", "inline uint64_t ms()"),
         between(link, "struct Report {", "inline void begin("),
         CLOCK,
-        between(link, "inline bool due()", "inline bool retryable()"),
+        between(link, "inline bool interrupted()", "inline bool retryable()"),
         "} // DayLink\nnamespace DayDelivery {",
         between(day, "struct Totals {", "static const char *DONE"),
         SCAN,
@@ -82,7 +82,14 @@ int16_t pcm[CLIP*RECORD_RATIO];
 auto *clip=pcm;
 bool requestActiveCpu(){return true;}
 bool backupConfigured(){return configured;}
-struct {void println(const char*){} operator bool()const{return false;}
+int commands=0;
+namespace V1USB {
+  bool host=false, audio=false;
+  uint64_t openAt=UINT64_MAX;
+  bool mounted(){return host;}
+  bool active(){return audio || tick>=openAt;}
+}
+struct {int available(){return commands;} void println(const char*){} operator bool()const{return false;}
     template<class... A> void printf(A...){} } Serial;
 struct Card {
     int starts=0, ends=0, fail=0;
@@ -154,7 +161,7 @@ vector<Step> plan;
 size_t scans=0;
 bool scan(const char *url,const char *journal,const char *token,uint8_t *buffer,
           size_t cap,time_t deadline,uint32_t idle,bool bench,bool audit,Totals &t,
-          void (*progress)()){
+          void (*progress)(),bool (*interrupted)()){
     assert(string(url)==string(BACKUP_BASE_URL)+"/clip");
     assert(string(journal)==string(BACKUP_BASE_URL)+"/journal" && !strcmp(token,BACKUP_TOKEN));
     assert(buffer==reinterpret_cast<uint8_t*>(pcm) && cap==sizeof(pcm));
@@ -164,6 +171,15 @@ bool scan(const char *url,const char *journal,const char *token,uint8_t *buffer,
     const auto &s=plan[scans++];
     t.folders=4;
     t.stop=s.stop;
+    assert((interrupted==nullptr)==bench);
+    if(!strcmp(s.stop,"usb_requested")){
+        commands=1;
+        assert(interrupted && interrupted());
+        commands=0;
+        assert(interrupted()); // even a short request stays latched for this pass
+        t.pending=true;
+        return false;
+    }
     t.triggeredSent=s.events;
     t.routineSent=s.routine;
     t.sent=s.events+s.routine;
@@ -191,6 +207,8 @@ TESTS = r'''
 using DayDelivery::scans;
 void reset(vector<DayDelivery::Step> steps={}){
     DayDelivery::plan=steps; scans=0; tick=0;
+    commands=0; V1USB::host=V1USB::audio=false;V1USB::openAt=UINT64_MAX;
+    dayPausedForUSB=false;usbGrace=true;lastUSBActivity=0;
     SD=Card{}; WiFi=Radio{}; notes.clear(); posted.clear();
     DayLink::stats={}; DayLink::disconnectReason.store(0);
     deliveryLastSent=99; deliveryAuditWeek=-1;
@@ -292,6 +310,36 @@ int main(){
     // Exercise the real scheduler including dawn hand-off, no-card suppression
     // while awake and the sleep decision. A missing card cannot prove completion.
     const time_t start=epoch+8*3600;
+    reset({{"usb_requested"},{"scan_finished",1}});
+    V1USB::host=true;
+    WiFi.online=true;WiFi.mode(WIFI_STA);
+    assert(!serviceDayDelivery(epoch,start) && !SD.starts && WiFi.getMode()==WIFI_OFF);
+    WiFi=Radio{}; tick=29999;
+    assert(!serviceDayDelivery(epoch+29,start) && !scans);
+    deliveryNoProgress=3;deliveryNextEpoch=epoch;
+    tick=30000;
+    assert(serviceDayDelivery(epoch+30,start) && scans==1 && dayPausedForUSB);
+    assert(!sdMounted && SD.ends==1 && !DayLink::stats.active && !WiFi.online);
+    assert(deliveryNoProgress==3 && deliveryNextEpoch==epoch && deliveryAuditWeek==-1);
+    assert(has(notes.back(),"stop=usb_requested failures=0 pending=1") && posted.size()==1);
+    tick+=29999;
+    assert(!serviceDayDelivery(epoch+59,start));
+    ++tick;V1USB::audio=true;
+    assert(!serviceDayDelivery(epoch+60,start));
+    V1USB::audio=false;commands=1;
+    assert(!serviceDayDelivery(epoch+60,start));
+    commands=0;
+    assert(serviceDayDelivery(epoch+60,start) && scans==2 && !dayPausedForUSB);
+    assert(deliveryLastSent==1 && deliveryAuditWeek==2 && !deliveryNoProgress);
+    reset(); WiFi.missed=2;V1USB::openAt=150;
+    assert(serviceDayDelivery(epoch,start) && dayPausedForUSB && tick==150);
+    closed(false,0,1);
+    assert(!deliveryNoProgress && !deliveryNextEpoch && posted.empty());
+    assert(has(notes.back(),"stop=usb_requested failures=0 pending=1"));
+    reset({{"scan_finished",1}});V1USB::host=true;
+    assert(runDayDelivery(true,epoch+300));
+    closed(true,1,1,true);
+    puts("PASS USB grace, command preemption, radio cancellation, resumed audit and explicit bench");
     reset(); SD.fail=2; deliveryNoProgress=4; deliveryNextEpoch=epoch;
     WiFi.mode(WIFI_STA);WiFi.online=true;
     assert(serviceDayDelivery(epoch,start));

@@ -36,6 +36,7 @@ inline unsigned apTag(){
 }
 inline uint64_t ms(){return uint64_t(esp_timer_get_time())/1000;}
 struct Report {
+  bool (*interrupted)()=nullptr;
   uint64_t end=0, start=0, lastReport=0;
   uint64_t bytes=0;
   unsigned wav=0, lastCount=0, errors=0, ackMs=0;
@@ -54,6 +55,7 @@ inline void begin(time_t deadline){
   stats.end=stats.start+uint64_t(left>0?left:0);
   stats.active=true;
 }
+inline bool interrupted(){return stats.active && stats.interrupted && stats.interrupted();}
 inline bool due(){
   return stats.active && (stats.wav-stats.lastCount>=64 || ms()-stats.lastReport>=300000);
 }
@@ -72,7 +74,7 @@ struct StreamIO {
   uint16_t port=80;
   uint64_t yielded=0;
   const std::atomic<bool> *cancel=nullptr;
-  uint64_t nowMs(){return cancel && cancel->load()?UINT64_MAX:ms();}
+  uint64_t nowMs(){return ((cancel && cancel->load()) || interrupted())?UINT64_MAX:ms();}
   bool connect(uint32_t timeout){
     if(!client.connect(ip,port,int32_t(timeout)))return false;
     timeval tv={0,200000}; // bound lwIP close wait on early cancellation
@@ -133,7 +135,7 @@ inline DayTransport::Result request(const char *url,const char *token,const char
     "POST %s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n"
     "Authorization: Bearer %s\r\nContent-Length: %u\r\n"
     "X-Name: %s\r\nX-FNV1a: %08lx\r\nX-Capture-Valid: %d\r\n"
-    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.17\r\n"
+    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.18\r\n"
     "X-Sample-Rate: %u\r\nX-Live: %d\r\n\r\n",path,server,unsigned(io.port),token,unsigned(n),
     name,(unsigned long)hash,int(valid),(long long)utc,unsigned(rateHz),int(live && clip && valid));
   if(h<0 || h>=int(sizeof(headers)))return bad;
@@ -154,7 +156,7 @@ inline bool post(const char *url,const char *token,const char *name,const uint8_
     stats.wav++;
     stats.ackMs=unsigned(ms()-start);
   }
-  if(!r.ok){
+  if(!r.ok && !interrupted()){
     stats.error=r.code;
     stats.failedBytes=unsigned(r.sent);
     stats.errors++;

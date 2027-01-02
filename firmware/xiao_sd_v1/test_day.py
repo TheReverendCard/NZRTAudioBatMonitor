@@ -51,7 +51,8 @@ struct stub_stat { long st_size; int st_mode; };
 #define S_ISDIR(x) ((x)==1)
 struct stub_dirent { char d_name[256]; };
 struct stub_DIR { std::vector<string> names; size_t next=0; stub_dirent e; };
-int opens=0, firstOpens=-1, seq=0;
+int opens=0, firstOpens=-1, seq=0, openDirs=0;
+size_t wavReadBytes=0;
 string failWrite, failPost;
 int stub_stat(const char *p,struct stub_stat *s){
  if(dirs.count(p)){s->st_mode=1;return 0;}
@@ -60,7 +61,7 @@ int stub_stat(const char *p,struct stub_stat *s){
 }
 stub_DIR* stub_opendir(const char *path){
  if(!dirs.count(path))return nullptr;
- auto *out=new stub_DIR;
+ ++openDirs;auto *out=new stub_DIR;
  string pre=string(path)+"/";
  auto add=[&](string n){if(n.find(pre)==0 && n.find('/',pre.size())==string::npos)out->names.push_back(n.substr(pre.size()));};
  for(auto &kv:disk)add(kv.first);
@@ -71,7 +72,7 @@ stub_dirent* stub_readdir(stub_DIR* d){
  if(d->next==d->names.size())return nullptr;
  strcpy(d->e.d_name,d->names[d->next++].c_str());return &d->e;
 }
-int stub_closedir(stub_DIR *d){delete d;return 0;}
+int stub_closedir(stub_DIR *d){--openDirs;delete d;return 0;}
 int stub_open(const char *p,int flags,...){
  ++opens;
  if(!flags && !disk.count(p))return -1;
@@ -88,6 +89,7 @@ int stub_rename(const char *p,const char *q){disk[q]=disk.at(p);disk.erase(p);re
 ssize_t stub_write(int id,const void *p,size_t n){disk[handles.at(id).path].append((const char*)p,n);return n;}
 ssize_t stub_read(int id,void *p,size_t n){
  auto &h=handles.at(id);auto &data=disk[h.path];size_t len=min(n,data.size()-h.off);
+ if(h.path.size()>=4 && h.path.compare(h.path.size()-4,4,".wav")==0)wavReadBytes+=len;
  memcpy(p,data.data()+h.off,len);h.off+=len;return len;
 }
 std::vector<string> posts;
@@ -111,6 +113,7 @@ bool post(const char *url,const char*,const char *file,const uint8_t*,size_t,uin
 tests=r'''
 using namespace DayDelivery;
 void reset(){
+ assert(openDirs==0);wavReadBytes=0;
  offline=activityPosts=0;linkState=WL_CONNECTED;
  disk.clear();dirs={"/sd"}; posts.clear(); opens=0;firstOpens=-1;
  failWrite=failPost=""; low=false; now=50; duration=0;assert(handles.empty());
@@ -138,11 +141,89 @@ Totals run(bool complete,int deadline=999999,bool bench=false){
  bool r=scan("clip","journal","",pcm,sizeof(pcm),deadline,bench?0:1800,bench,true,t);
  assert(r==complete);assert(handles.empty());return t;
 }
+// Exercise one-shot requests. The scan must latch them across close/cleanup.
+unsigned polls=0, pulseAt=0;
+bool pulse(){return ++polls==pulseAt;}
+bool duringAudit(){return opens>=32;}
+bool duringPayload(){return wavReadBytes>=44+sizeof(Resilience::ioScratch);}
+bool duringPost(){return !posts.empty();}
+bool duringActivity(){return activityPosts!=0;}
+Totals interruptRun(bool (*request)(),bool complete=false){
+ uint8_t pcm[12288];Totals t;
+ bool result=scan("clip","journal","",pcm,sizeof(pcm),999999,1800,false,true,t,nullptr,request);
+ assert(result==complete && handles.empty() && !openDirs);
+ if(!complete)assert(t.pending && !t.failed && !strcmp(t.stop,"usb_requested"));
+ return t;
+}
+void interrupts(const string& folder){
+ const string marker=folder+"/.delivery_complete_v1";
+ // A full cold-boot recheck of a folder previously marked complete must
+ // yield during the directory walk without deleting or publishing markers.
+ reset();
+ for(int i=0;i<1870;i++)add(folder,i,true);
+ disk[marker]=DONE;
+ auto prior=disk;
+ auto t=interruptRun(duringAudit);
+ assert(!t.done && !t.acked && !t.sent && posts.empty() && disk==prior && opens<40);
+ disk.erase(marker);opens=0;
+ t=interruptRun(duringAudit);
+ assert(!t.done && !t.acked && !disk.count(marker) && opens<40 && posts.empty());
+ assert(run(true).acked==1870 && disk.at(marker)==DONE && posts.empty());
+ puts("PASS USB request interrupts a 1870-receipt audit without false completion or marker loss");
+
+ // Interrupt an active WAV read after the first payload block.
+ reset();
+ string wav=add(folder,0);
+ string &body=disk.at(wav);
+ const uint32_t bytes=3*sizeof(Resilience::ioScratch);
+ auto le=[&](int i,uint32_t value){for(int j=0;j<4;j++)body[i+j]=char(value>>(8*j));};
+ body.resize(44+bytes,'x');le(4,bytes+36);le(40,bytes);
+ Meta m;m.rate=192000;m.bytes=bytes;m.valid=1;m.utc=1798373410000000LL;
+ m.hash=Resilience::fnv((const uint8_t*)body.data()+44,bytes);
+ char text[192];formatMeta(text,sizeof(text),m);disk[wav+".upload"]=text;
+ prior=disk;
+ t=interruptRun(duringPayload);
+ assert(!t.sent && posts.empty() && disk==prior && wavReadBytes==44+sizeof(Resilience::ioScratch));
+ assert(interruptRun(nullptr,true).sent==1 && posts.size()==1 && disk.at(marker)==DONE);
+ puts("PASS USB interruption between PCM blocks, closed handles, no partial POST, clean retry");
+
+ // A real ACK survives cancellation. Failed/cancelled HTTP calls do not
+ // become either a false receipt or a receiver failure.
+ for(int error : {0,-1}){
+   reset();wav=add(folder,0);offline=error;
+   t=interruptRun(duringPost);
+   assert(t.sent==(error?0:1) && !activityPosts && disk.count(wav+".acked")==t.sent);
+   assert(!disk.count(marker) && posts.size()==1);
+   offline=0;
+   assert(run(true).sent==(error?1:0) && activityPosts==1 && disk.at(marker)==DONE);
+ }
+ reset();wav=add(folder,0,true);disk.erase(wav+".activity.acked");offline=-1;
+ t=interruptRun(duringActivity);
+ assert(!t.sent && posts.empty() && !disk.count(wav+".activity.acked") && !disk.count(marker));
+ offline=0;assert(!run(true).sent && posts.empty() && activityPosts==2 && disk.at(marker)==DONE);
+ puts("PASS interrupted POST preserves real ACK, defers cancelled audio and activity without failures");
+
+ // At every polling point in a minimal upload, a single callback pulse
+ // must safely stop this pass. The next pass must finish exactly once.
+ reset();add(folder,0);polls=pulseAt=0;
+ assert(interruptRun(pulse,true).sent==1);
+ unsigned total=polls;assert(total>10);
+ for(unsigned i=1;i<=total;i++){
+   reset();wav=add(folder,0);polls=0;pulseAt=i;
+   t=interruptRun(pulse);
+   assert(polls==i && disk.count(wav));
+   if(disk.count(marker))assert(disk.count(wav+".acked") && disk.count(wav+".activity.acked"));
+   run(true);
+   assert(posts.size()==1 && activityPosts==1 && disk.at(marker)==DONE && !openDirs);
+ }
+ printf("PASS one-shot USB preemption at all %u polling points, exact resume\n",total);
+}
 int main(){
  assert(!DeliveryPlan::rotate("/night_a",0)&&!DeliveryPlan::rotate("/night_a",127));
  assert(DeliveryPlan::rotate("/night_a",128)&&DeliveryPlan::rotate("/night_a",256));
  assert(!DeliveryPlan::rotate("/startup_a",128)&&!DeliveryPlan::rotate("/bench_a",128));
  string old="/sd/night_20261227T072000Z_aabbccdd", fresh="/sd/night_20261230T072000Z_1122abcd";
+ interrupts(old);
  reset();
  for(int i=0;i<1844;i++)add(old,i,i<1011);
  for(int i=0;i<274;i++)add(fresh,i,false,i==0?"periodic":"event");

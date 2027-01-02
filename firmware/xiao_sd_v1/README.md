@@ -1,6 +1,15 @@
-# V1 recorder 1.0.17
+# V1 recorder 1.0.18
 
-2 January 2027 NZDT.  This is a **bench candidate** on the experimental branch.  [1.0.16](https://github.com/TheReverendCard/NZRTAudioBatMonitor/tree/7baafd81013e865f1c84ba116c4bb4dc7717894a/firmware/xiao_sd_v1) passed the V1 USB status check before this build.  Preserve that installer, the settings and the original recording card for rollback.  No 1.0.17 field qualification or deployment is implied.
+2 January 2027 NZDT.  **Bench candidate** on the experimental branch.  Preserve the 1.0.17 installation and original field card.  Firmware installation, USB streaming, SD recording, delivery and overnight qualification each need independent evidence.
+
+## USB and daytime checks
+
+On 1.0.17 two cold starts each took 296 seconds to audit 1,870 receipts in 26 folders with zero uploads.  Both Windows input tests stalled while the foreground audit held the loop.  Opening the same endpoint immediately after reset delivered frames at 192 kHz exclusive and 48 kHz shared.  The host-side count verifies timing only.  Phone behaviour and the ultrasonic signal still require checking.
+
+* A configured USB data host keeps V1 awake even with the management port closed.  A simple USB power supply still allows autonomous sleep.  An idle host can run the automatic audit after a 30-second startup window.  Serial input and release of a dedicated mic stream renew that window.
+* During automatic checks, incoming serial data or an open mic requests a pause.  Association, socket I/O, directory traversal, receipt reconciliation and PCM reads check for it.  The current driver operation must return before the main loop can service USB.  V1 releases SD and Wi-Fi, logs `stop=usb_requested` when interrupted, retains confirmed receipts and leaves the retry and weekly audit state intact.  A later pass scans again.  Prolonged USB activity can defer completion.  Close mic apps and the serial console for unattended delivery.
+* The explicit bench commands run to completion.  Close audio clients before starting.  The installer now expects a complete post-sync status with `Clock_known=1`.  An NTP message alone leaves status unverified.
+* After flashing, test the mic with the card fitted both immediately after boot and after the audit starts.  Check for a moving frame counter and non-flat input.  Close the input before the daylight recording and repeat-upload tests.  Check the phone independently.  Use the power-only supply for the field run.
 
 ## Recording
 

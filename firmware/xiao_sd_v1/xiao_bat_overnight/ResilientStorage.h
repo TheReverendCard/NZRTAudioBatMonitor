@@ -173,7 +173,7 @@ inline bool post(const char *url,const char *token,const char *name,const uint8_
   http.addHeader("X-Name",name);http.addHeader("X-FNV1a",h);
   http.addHeader("X-Capture-Valid",captureValid?"1":"0");
   http.addHeader("X-Start-UTC-Us",String((long long)startUtcUs));
-  http.addHeader("X-Firmware","XiaoSD-1.0.17");
+  http.addHeader("X-Firmware","XiaoSD-1.0.18");
   http.addHeader("X-Sample-Rate",String(sampleRate));
   int code=http.POST(const_cast<uint8_t*>(data),n);
   if(responseCode)*responseCode=code;

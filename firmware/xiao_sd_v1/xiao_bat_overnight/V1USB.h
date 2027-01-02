@@ -22,7 +22,7 @@
 #endif
 
 // Only a manually started USB stack can choose an exclusive MSC-only boot.
-// Auto-CDC builds retain serial and microphone, without sd export.
+// Auto-CDC builds retain serial and microphone, without !export.
 #if V1USB_MIC && !ARDUINO_USB_CDC_ON_BOOT && CONFIG_TINYUSB_MSC_ENABLED
 #define V1USB_CAN_EXPORT 1
 #include "V1SDExport.h"
@@ -68,6 +68,10 @@ inline void exportLoop(){
 }
 
 #if V1USB_MIC
+// ESPUSB::operator bool reports a configured host. It stays true through
+// selective suspend, even without an open CDC console or microphone client.
+inline bool mounted(){return !recovery && bool(USB);}
+inline bool holdAwake(){return mounted();}
 namespace Audio {
 constexpr unsigned rate=192000;
 constexpr size_t chunk=512;
@@ -85,12 +89,14 @@ inline USBAudioCard& mic(){
 static QueueHandle_t queue=nullptr;
 static std::atomic<bool> ready{false},enabled{false},muted{false},suspended{false};
 static std::atomic<uint32_t> epoch{0},lost{0},sent{0},discarded{0};
+static std::atomic<uint32_t> opens{0},offered{0},writes{0},zeroWrites{0};
 inline void event(void*,esp_event_base_t base,int32_t id,void *value){
   if(base==ARDUINO_USB_AUDIO_CARD_EVENTS && value){
     const auto *v=static_cast<const arduino_usb_audio_card_event_data_t*>(value);
     if(id==ARDUINO_USB_AUDIO_CARD_INTERFACE_ENABLE_EVENT &&
        v->interface_enable.interface==UAC_INTERFACE_MIC){
-      enabled=v->interface_enable.enable;
+      const bool on=v->interface_enable.enable;
+      if(!enabled.exchange(on) && on)++opens;
       ++epoch;
     }else if(id==ARDUINO_USB_AUDIO_CARD_MUTE_EVENT){
       muted=v->mute.muted;
@@ -102,7 +108,7 @@ inline void event(void*,esp_event_base_t base,int32_t id,void *value){
     ++epoch;
   }
 }
-inline bool streaming(){return ready.load() && enabled.load() && !suspended.load() && bool(USB);}
+inline bool streaming(){return ready.load() && enabled.load() && !suspended.load() && mounted();}
 inline void sendTask(void*){
   Block b;
   for(;;){
@@ -112,7 +118,8 @@ inline void sendTask(void*){
     unsigned pos=0;
     while(pos<total && streaming() && b.generation==epoch.load()){
       const auto n=mic().write(reinterpret_cast<uint8_t*>(b.pcm)+pos,uint16_t(total-pos));
-      if(!n){vTaskDelay(1);continue;}
+      if(!n){++zeroWrites;vTaskDelay(1);continue;}
+      ++writes;
       pos+=n;
       sent+=n;
     }
@@ -140,11 +147,13 @@ inline bool begin(){
   Audio::ready=true;
   return true;
 }
+inline bool hostPresent(){return mounted() && !Audio::suspended.load();}
 inline bool active(){return Audio::streaming();}
 inline bool ready(){return Audio::ready.load();}
 // Single producer. A V1 1,024-sample block is copied in two pieces.
 inline void feed(const int16_t *pcm,size_t samples){
   if(!pcm || !samples || !active())return;
+  Audio::offered+=uint32_t(samples);
   static Audio::Block b{}; // keep the 1 KiB staging copy off the recorder stack
   b.generation=Audio::epoch.load();
   while(samples){
@@ -156,13 +165,19 @@ inline void feed(const int16_t *pcm,size_t samples){
   }
 }
 inline void status(){
-  Serial.printf("V1_USB rate=%u ready=%d active=%d mute=%d bytes=%u queue_lost_input=%u retired_bytes=%u sd_export=%d\n",
+  Serial.printf("V1_USB rate=%u ready=%d active=%d mute=%d bytes=%u queue_lost_input=%u retired_bytes=%u sd_export=%d"
+                " mounted=%d host=%d suspended=%d opens=%u input_samples=%u writes=%u zero_writes=%u\n",
       Audio::rate,ready(),active(),Audio::muted.load(),unsigned(Audio::sent.load()),
-      unsigned(Audio::lost.load()),unsigned(Audio::discarded.load()),exportSupported());
+      unsigned(Audio::lost.load()),unsigned(Audio::discarded.load()),exportSupported(),
+      mounted(),hostPresent(),Audio::suspended.load(),unsigned(Audio::opens.load()),
+      unsigned(Audio::offered.load()),unsigned(Audio::writes.load()),unsigned(Audio::zeroWrites.load()));
 }
 #else
 // Serial-only fallback for a hardware CDC build.
 inline bool begin(){Serial.begin(115200);return false;}
+inline bool mounted(){return false;}
+inline bool hostPresent(){return false;}
+inline bool holdAwake(){return bool(Serial);}
 inline bool active(){return false;}
 inline bool ready(){return false;}
 inline void feed(const int16_t*,size_t){}
@@ -173,7 +188,7 @@ inline void status(){Serial.println("V1_USB ready=0 active=0 sd_export=0 serial_
 // and all recording, SPI and network jobs drained. Success restarts the MCU.
 inline bool exportRequest(){
 #if V1USB_CAN_EXPORT
-  if(recovery || active() || !bool(USB) || !Serial)return false;
+  if(!hostPresent() || active() || !Serial)return false;
   Serial.println("V1_USB exporting read-only SD on the next boot");
   Serial.flush();
   V1SDExport::restartForExport();

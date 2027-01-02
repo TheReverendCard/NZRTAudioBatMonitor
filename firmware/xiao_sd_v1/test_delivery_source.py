@@ -18,15 +18,15 @@ assert 'uploadJournal()' not in deliver and 'time(nullptr)<deadline && WiFi.stat
 assert 'postJournalConnected()' in deliver and 'DeliveryPlan::canRejoin(' in deliver
 assert 'DayLink::begin(deadline)' in deliver and 'DayLink::stats.active=false' in deliver
 assert deliver.index('deliveryCheckpoint(attempt?')<deliver.index('DayDelivery::scan(')
-assert 'reportDayProgress' in deliver and 'if(!abort && progress && time(nullptr)<deadline)progress();' in q
+assert 'reportDayProgress' in deliver and 'if(!abort && progress && time(nullptr)<deadline){' in q and 'progress();' in q
 assert 'WiFi.setSleep(false)' in deliver and 'WiFi.setSleep(savedSleep)' in deliver
 assert 'syncClockForDelivery(true)' in s and 'syncClockForDelivery(false)' in s
 link=(f/'DayLink.h').read_text()
 assert link.index('WIFI_ALL_CHANNEL_SCAN')<link.index('WIFI_CONNECT_AP_BY_SIGNAL')
 assert s.count('DayLink::prepareStation();')==2 and 'DayLink::apTag()' in s
 assert 'DayLink::stats.active' in h and 'DayLink::post(' in h
-assert 'XiaoSD-1.0.17' in (f/'DayLink.h').read_text()
-assert 'XiaoSD-1.0.17' in h and 'Xiao SD v1.0.17 STATUS' in s
+assert 'XiaoSD-1.0.18' in (f/'DayLink.h').read_text()
+assert 'XiaoSD-1.0.18' in h and 'Xiao SD v1.0.18 STATUS' in s
 assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DeliveryPlan::retrySeconds(0)' in s and 'DeliveryPlan::retrySeconds(255)' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
@@ -51,7 +51,7 @@ if b.exists():
 assert 'time_t deadline=start-(time_t)PRE_NIGHT_WAKE_SECONDS;' in s
 assert 'DAY_DELIVERY_SLICE_SECONDS' not in s and 'DAY_DELIVERY_IDLE_SECONDS = 1800' in s
 assert 'bench ? 0 : DAY_DELIVERY_IDLE_SECONDS' in s and 'now+time_t(300)' in s
-assert 'files.receiptHint(leaf)' in q and 'clean && !expired() && reconcile(dir,bench,deadline' in q
+assert 'files.receiptHint(leaf)' in q and 'clean && !expired() && verified(dir)' in q and 'reconcile(dir,bench,deadline,t.acked,lastProgress,&request)' in q
 assert 'lastProgress=esp_timer_get_time();' in q and 't.stop="no_progress"' in q
 assert 't.stop="cutoff"' in q
 assert 'totals.pending && !totals.failed && totals.sent' in s and 'time(nullptr)<deadline);' in s
@@ -67,4 +67,10 @@ assert 'deliveryWaitForCard=false;deliveryNextEpoch=0;deliveryNoProgress=0;' in 
 assert 'time_t retry=deliveryWakeEpoch();' in s and 'if(serviceDayDelivery(now,start))' in s
 assert 'wait_card=%d' in s and 'if(!bench)deliveryWaitForCard=true;' in s
 assert 'DAY_DELIVERY_MOUNT_FAILED retry_pending=1' not in s
-print('V1.0.17 source invariants PASS (not hardware or transport qualification)')
+assert 'V1USB::holdAwake()' in s[s.index("void updateDaytimeCpu()"):s.index("void led(")]
+assert 'V1USB::holdAwake()' in s[s.index("bool sleepUntil(time_t wake,bool forceForTest) {"):s.index("bool canScheduleDayDelivery(){")]
+assert 'V1USB::holdAwake()' in s[s.index("void maybeSleepDaytime("):s.index("void runSleepSelfTest(")]
+assert 'if(lastSyncAttemptOK && Serial && !V1USB::active())printStatus();' in s
+assert 'DayLink::stats.interrupted=bench?nullptr:interruptDayDelivery;' in s
+assert 'interrupted())?UINT64_MAX:ms()' in link and 't.stop="usb_requested"' in q
+print('V1.0.18 source invariants PASS (not hardware or transport qualification)')

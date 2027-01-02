@@ -25,7 +25,8 @@ MOCK = r'''
 #define RTC_NOINIT_ATTR
 #define ESP_RST_SW 3
 int reason=ESP_RST_SW, reboots=0, consoles=0, mics=0, drives=0, unmounted=0;
-bool card=true, writable=true, present=false, connected=true, stack=true;
+bool card=true, writable=true, present=false, connected=true, consoleOpen=false, stack=true;
+unsigned blockedWrites=0;
 uint32_t ms=0;
 int esp_reset_reason(){return reason;}
 uint32_t millis(){return ms;}
@@ -52,6 +53,7 @@ struct USBMSC {
 using esp_event_base_t=int;
 using Callback=void(*)(void*,int,int32_t,void*);
 enum {ARDUINO_USB_EVENTS=1, ARDUINO_USB_STOPPED_EVENT, ARDUINO_USB_SUSPEND_EVENT,
+      ARDUINO_USB_STARTED_EVENT, ARDUINO_USB_RESUME_EVENT,
       ARDUINO_USB_AUDIO_CARD_EVENTS, ARDUINO_USB_AUDIO_CARD_INTERFACE_ENABLE_EVENT,
       ARDUINO_USB_AUDIO_CARD_MUTE_EVENT,UAC_BPS_16,UAC_SPK_NONE,UAC_MIC_MONO,UAC_INTERFACE_MIC};
 struct arduino_usb_audio_card_event_data_t{
@@ -61,7 +63,7 @@ struct arduino_usb_audio_card_event_data_t{
 struct USBCDC{
   explicit USBCDC(int i){CHECK(i==0);++consoles;}
   void enableReboot(bool){} void begin(int){} void flush(){} void println(const char*){}
-  void printf(const char*,...){} explicit operator bool()const{return connected;}
+  void printf(const char*,...){} explicit operator bool()const{return consoleOpen;}
 };
 #if ARDUINO_USB_CDC_ON_BOOT
 USBCDC Serial(0);
@@ -77,6 +79,7 @@ struct USBAudioCard{
   }
   void onEvent(Callback){} bool begin(){return true;}
   uint16_t write(const void* src,uint16_t n){
+    if(blockedWrites){--blockedWrites;return 0;}
     auto data=static_cast<const uint8_t*>(src);n=std::min<uint16_t>(n,128);
     sent.insert(sent.end(),data,data+n);return n;
   }
@@ -119,6 +122,7 @@ int main(int argc,char** argv){
     if(!std::strcmp(argv[1],"absent"))card=false;
     if(!std::strcmp(argv[1],"usb_error"))stack=false;
     CHECK(exportBoot(43)&&exporting()&&!consumeBootRequest());
+    CHECK(!mounted()&&!hostPresent()&&!holdAwake());
     CHECK(!begin()&&!consoles&&!mics);
     if(!card || !stack){exportLoop();CHECK(!present&&unmounted==1&&reboots==3);return 0;}
     CHECK(drives==1&&present&&!writable);
@@ -135,31 +139,49 @@ int main(int argc,char** argv){
   }
 #endif
   CHECK(!exportBoot(43)&&!exporting());
+  connected=false; // power alone, without an enumerated host
   CHECK(begin()==micSupported()&&consoles==1&&!drives&&!active());
+  CHECK(!mounted()&&!holdAwake()&&!hostPresent());
   status();
 #if V1USB_MIC
   CHECK(ready()&&mics==1);
+  connected=true;
+  Audio::event(nullptr,ARDUINO_USB_EVENTS,ARDUINO_USB_STARTED_EVENT,nullptr);
+  CHECK(!Serial&&mounted()&&hostPresent()&&holdAwake()&&!active()&&!exportRequest());
   int16_t pcm[1024];for(int i=0;i<1024;++i)pcm[i]=int16_t(i-511);
-  feed(pcm,1024);CHECK(packets.empty());
+  feed(pcm,1024);CHECK(packets.empty()&&Audio::offered==0);
   arduino_usb_audio_card_event_data_t state{{UAC_INTERFACE_MIC,true},{false}};
   Audio::event(nullptr,ARDUINO_USB_AUDIO_CARD_EVENTS,ARDUINO_USB_AUDIO_CARD_INTERFACE_ENABLE_EVENT,&state);
-  CHECK(active()&&!exportRequest());
+  CHECK(active()&&!Serial&&!exportRequest()&&Audio::opens==1);
+  blockedWrites=2; // initial driver backpressure, followed by 128-byte partial writes
   feed(pcm,1024);feed(pcm,7);CHECK(packets.size()==3);
   const int16_t first=pcm[0];pcm[0]=0;drain();pcm[0]=first;
   CHECK(sent.size()==2062&&!std::memcmp(sent.data(),pcm,sizeof pcm)&&!std::memcmp(sent.data()+2048,pcm,14));
+  CHECK(Audio::offered==1031&&Audio::sent==2062&&Audio::writes==17&&Audio::zeroWrites==2);
   sent.clear();feed(pcm,1);state.mute.muted=true;
   Audio::event(nullptr,ARDUINO_USB_AUDIO_CARD_EVENTS,ARDUINO_USB_AUDIO_CARD_MUTE_EVENT,&state);
   feed(pcm,1024);drain();CHECK(Audio::discarded==2 && sent==Bytes(2048,0));
   for(int i=0;i<5;++i)feed(pcm,1024);
   CHECK(packets.size()==8&&Audio::lost==1024);
   Audio::event(nullptr,ARDUINO_USB_EVENTS,ARDUINO_USB_SUSPEND_EVENT,nullptr);
-  CHECK(!active());drain();CHECK(sent.size()==2048);
+  CHECK(!active()&&mounted()&&!hostPresent()&&holdAwake());
+  drain();CHECK(sent.size()==2048);
+  Audio::event(nullptr,ARDUINO_USB_EVENTS,ARDUINO_USB_RESUME_EVENT,nullptr);
+  CHECK(active()&&mounted()&&hostPresent()&&holdAwake()&&Audio::opens==1);
+  state.interface_enable.enable=false;
+  Audio::event(nullptr,ARDUINO_USB_AUDIO_CARD_EVENTS,ARDUINO_USB_AUDIO_CARD_INTERFACE_ENABLE_EVENT,&state);
+  CHECK(!active()&&holdAwake());
+  state.interface_enable.enable=true;
+  Audio::event(nullptr,ARDUINO_USB_AUDIO_CARD_EVENTS,ARDUINO_USB_AUDIO_CARD_INTERFACE_ENABLE_EVENT,&state);
+  CHECK(active()&&Audio::opens==2);
+  connected=false;
   Audio::event(nullptr,ARDUINO_USB_EVENTS,ARDUINO_USB_STOPPED_EVENT,nullptr);
-  CHECK(!active());
+  CHECK(!active()&&!mounted()&&!hostPresent()&&!holdAwake());
 #else
   CHECK(!ready()&&!mics);
+  consoleOpen=true;CHECK(holdAwake()&&!hostPresent()&&!mounted());
 #endif
-  connected=false;CHECK(!exportRequest());connected=true;
+  consoleOpen=true;connected=false;CHECK(!exportRequest());connected=true;
   CHECK(exportRequest()==exportSupported());
   CHECK(reboots==int(exportSupported()));return 0;
 }
