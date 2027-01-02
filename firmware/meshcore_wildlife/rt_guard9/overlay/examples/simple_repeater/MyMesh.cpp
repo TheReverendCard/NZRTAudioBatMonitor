@@ -1,6 +1,7 @@
 // NZRT_JOURNAL_V2
 #include "WildlifeJournal.h"
 #include "MyMesh.h"
+#include "BA1Route.h"
 #include "BA1.h"
 #include <algorithm>
 
@@ -629,7 +630,7 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
 }
 
 bool MyMesh::sendBatActivity(const uint8_t* dest,const uint8_t* secret,
-                            const char* text,uint8_t attempt) {
+                            const char* text,uint32_t attempt) {
   uint8_t plain[5+32] = {};
   const size_t n=strlen(text);
   if (!n || n>sizeof(plain)-5 || hasPendingWork()) return false;
@@ -640,7 +641,8 @@ bool MyMesh::sendBatActivity(const uint8_t* dest,const uint8_t* secret,
   mesh::Identity peer(dest);
   auto packet=createDatagram(PAYLOAD_TYPE_TXT_MSG,peer,secret,plain,n+5);
   if (!packet) return false;
-  sendZeroHop(packet); // direct neighbour only, matching R1's receipt path
+  if (BatRoute::fallback(attempt)) sendFloodScoped(default_scope, packet, 0, _prefs.path_hash_mode + 1);
+  else sendZeroHop(packet); // first attempt direct; same enrolled peer, encrypted
   return true; // submitted to MeshCore only
 }
 
@@ -691,8 +693,8 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
                             uint8_t *data, size_t len) {
   int i = matching_peer_indexes[sender_idx];
   if (i == MAX_CLIENTS) {
-    if (type == PAYLOAD_TYPE_TXT_MSG && packet->getRouteType()==ROUTE_TYPE_DIRECT &&
-        !packet->getPathHashCount()) BA1::receipt(data,len);
+    if (type == PAYLOAD_TYPE_TXT_MSG && BatRoute::addressed(packet->isRouteDirect() && !packet->getPathHashCount(),packet->isRouteFlood()))
+      BA1::receipt(data,len);
     return; // never pass storage replies to the repeater CLI
   }
   if (i < 0 || i >= acl.getNumClients()) { // get from our known_clients table (sender SHOULD already be known in this context)

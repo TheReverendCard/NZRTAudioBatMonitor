@@ -28,7 +28,7 @@ State state={};
 uint8_t shared[PUB_KEY_SIZE]={};
 bool bound=false, fault=false, dirty=false, profileAtBoot=false;
 uint32_t sentHead=0, due=0, attempts=0, accepted=0, refused=0, ignored=0,
-         dropped=0, noClock=0, writes=0, submitted=0, busy=0, committed=0;
+         dropped=0, noClock=0, writes=0, submitted=0, routed=0, busy=0, committed=0;
 bool waiting=false;
 bool profile() {
   const auto p=the_mesh.getNodePrefs();
@@ -155,11 +155,13 @@ void tick(bool quiet) {
   char text[site::BatFrameSize];
   if (!site::encodeBatActivity(seq,stamp(seq),0,text,sizeof text)) { stop(); return; }
   waiting=true;
-  if (!the_mesh.sendBatActivity(state.peer,shared,text,uint8_t(attempts))) {
+  if (!the_mesh.sendBatActivity(state.peer,shared,text,attempts)) {
     ++busy; due=now+7500u; return;
   }
   sentHead=seq; ++submitted;
-  // One outstanding message, direct only. Back off to one attempt per 15 minutes.
+  if (attempts) ++routed;
+  // One outstanding message. First direct, later encrypted routed retries.
+  // Back off to one attempt per 15 minutes.
   const uint32_t pause[]={15000u,45000u,120000u,300000u,900000u};
   due=now+pause[attempts<4?attempts:4];
   if (attempts<UINT32_MAX) ++attempts;
@@ -168,13 +170,13 @@ void status(Print& out) {
   out.printf("NZRT BA1 bound=%u id=%s enabled=%u fault=%u nz_narrow=%u high=%lu "
       "stored=%lu pending=%lu committed=%lu dirty=%u sent_head=%lu attempts=%lu "
       "accepted=%lu ignored=%lu clock_reject=%lu full=%lu submitted=%lu busy=%lu "
-      "bad_receipt=%lu writes=%lu\n",unsigned(bound),bound?state.id:"-",
+      "bad_receipt=%lu writes=%lu routed=%lu\n",unsigned(bound),bound?state.id:"-",
       unsigned(bound&&!fault&&state.enabled),unsigned(fault),unsigned(profileAtBoot&&profile()),
       (unsigned long)state.high,(unsigned long)state.confirmed,
       (unsigned long)(state.high-state.confirmed),(unsigned long)committed,unsigned(dirty),
       (unsigned long)sentHead,(unsigned long)attempts,(unsigned long)accepted,
       (unsigned long)ignored,(unsigned long)noClock,(unsigned long)dropped,
-      (unsigned long)submitted,(unsigned long)busy,(unsigned long)refused,(unsigned long)writes);
+      (unsigned long)submitted,(unsigned long)busy,(unsigned long)refused,(unsigned long)writes,(unsigned long)routed);
 }
 bool command(const char* line) {
   if (strncmp(line,"nzrt ba1",8) || (line[8] && line[8]!=' ')) return false;

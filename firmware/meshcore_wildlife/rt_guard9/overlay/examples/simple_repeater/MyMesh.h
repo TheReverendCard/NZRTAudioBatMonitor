@@ -180,7 +180,7 @@ public:
 
   void begin(FILESYSTEM* fs);
   bool sendBatActivity(const uint8_t* dest, const uint8_t* secret,
-                       const char* text, uint8_t attempt);
+                       const char* text, uint32_t attempt);
   void sendNodeDiscoverReq();
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }

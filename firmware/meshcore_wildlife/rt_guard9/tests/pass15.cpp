@@ -1,9 +1,13 @@
 #include "PassContinuation.h"
+#include "BA1Route.h"
 #include <cassert>
 #include <cstdio>
 #include <cmath>
 #include "WildlifeScoring.h"
+#include "DeliveryPolicy.h"
 int main(){
+ assert(!BatRoute::fallback(0));assert(BatRoute::fallback(1));assert(BatRoute::fallback(UINT32_MAX));
+ assert(BatRoute::addressed(true,false));assert(BatRoute::addressed(false,true));assert(!BatRoute::addressed(false,false));
  RtPass::ClipSequence ids;
  assert(ids.admit(100,false)==100);
  assert(ids.admit(0,true)==101);
@@ -25,6 +29,14 @@ int main(){
  static_assert((8*RtPass::strideMs+2000)==14960,"nominal cap");
  constexpr unsigned overlap=192*(2000-RtPass::strideMs);
  static_assert(overlap==72960,"overlap");
+ // Existing alert aggregation operates on overlapping PCM spans, not clip IDs.
+ tiers::Sequence spans; tiers::Group alerts;
+ for(unsigned i=0;i<10;i++){
+   auto span=spans.accept(2,uint64_t(i)*311040,384000,i*1620);
+   assert(alerts.consume(span,true)==(i==0));
+ }
+ spans.gap();auto separate=spans.accept(2,0,384000,0);
+ assert(alerts.consume(separate,true));
  p.gap();assert(!p.fresh(2000));
  p.evidence(0xffffff00u,true);assert(p.fresh(0x100u));assert(!p.fresh(0x1000u));
  // Same inexpensive analyzer used by firmware: two short separated 40 kHz
