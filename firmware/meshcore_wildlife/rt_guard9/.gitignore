@@ -1,0 +1,13 @@
+V2Local.h
+**/V2Local.h
+private/
+.pio/
+*.bin
+*.elf
+*.map
+*.wav
+*.log
+*.obj
+*.exe
+*.pyc
+__pycache__/
