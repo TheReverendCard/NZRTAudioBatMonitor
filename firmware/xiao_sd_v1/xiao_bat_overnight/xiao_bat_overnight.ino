@@ -1,4 +1,4 @@
-/* V1 1.0.18 field candidate. See README.md for operation and hardware gates.
+/* V1 1.0.19 field candidate. See README.md for operation and hardware gates.
    PDM references https://github.com/meerstern/SPH0641LU and https://github.com/AkiyukiOkayasu/pico-PDM
    SD https://github.com/adafruit/Adafruit-microSD-Card-BFF-PCB
    Solar https://gml.noaa.gov/grad/solcalc/solareqns.PDF
@@ -515,7 +515,7 @@ bool useDestination() {
 }
 void printStatus() {
   if(!Serial || micRunning)return;
-  Serial.println("\nXiao SD v1.0.18 STATUS (credentials are not printed)");
+  Serial.println("\nXiao SD v1.0.19 STATUS (credentials are not printed)");
 #if defined(ARDUINO_USB_CDC_ON_BOOT)
   Serial.printf("USB_CDC_ON_BOOT=%d\n",ARDUINO_USB_CDC_ON_BOOT);
 #endif
@@ -870,7 +870,7 @@ bool openSession(const char *kind,time_t scheduleStart,time_t scheduleEnd) {
   logLine("SLEEP rtc_resume=%d cycles=%u last_sleep_seconds=%lld self_test=%d test_stage=%u last_ntp_ms=%u",resumedFromSleep,(unsigned)sleepCycles,(long long)lastSleepDurationSeconds,SLEEP_SELF_TEST,(unsigned)testStage,(unsigned)lastSyncDurationMs);
   logLine("RECORDER board=%s wake=%u writer=%d clock_known=%d",Recorder::device.name,thisWake,EventUpload::workerHandle!=nullptr,clockKnown);
   logLine("POWER cpu_mhz=%u active_cpu_mhz=%u daytime_cpu_mhz=%u daytime_reduction=%d clock_switch_failures=%u",getCpuFrequencyMhz(),cpuPower.activeMHz(),cpuPower.idleMHz(),cpuPower.enabled(),cpuPower.failures());
-  logLine("Xiao SD overnight pilot v1.0.18 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
+  logLine("Xiao SD overnight pilot v1.0.19 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
   logLine("AUDIO fs=192000 detector_fs=96000 channels=1 bits=16 gain=8 cic3_decimation=16 detector_fir_taps=127 detector_fir_cutoff_hz=43000 sd_spi_hz=%u",unsigned(SD_SPI_HZ));
   logLine("DETECTOR experimental_highpass_20k rms_multiplier=%.2f min_rms=%.2f window_samples=512 windows_required=1",TRIGGER_RMS_MULTIPLIER,MIN_TRIGGER_RMS);
   logLine("RECORD pretrigger_samples=%u post_event_seconds=%u max_seconds=%u periodic_seconds=%u periodic_clip_seconds=%u",(unsigned)(PRE),(unsigned)(POST_EVENT_SECONDS),(unsigned)(MAX_CLIP_SECONDS),(unsigned)(PERIODIC_SECONDS),(unsigned)(PERIODIC_CLIP_SECONDS));
@@ -922,7 +922,7 @@ void rotateNightLog() {
   char prior[96];
   snprintf(prior,sizeof(prior),"%s",folder);
   snprintf(folder,sizeof(folder),"%s",next);
-  logLine("Xiao SD overnight pilot v1.0.18 field candidate kind=night continuation=1");
+  logLine("Xiao SD overnight pilot v1.0.19 field candidate kind=night continuation=1");
   logLine("SEGMENT_OPEN prior=%s seq=%u summary_scope=whole_night",prior,unsigned(clipSequence));
   logSyncState();
   logFile.flush();
@@ -1166,7 +1166,11 @@ bool startupRecording() {
   stopMic();noteRunEnd("startup_complete",true);
   return saveClip("startup","boot_check",true);
 }
+// Owned exclusively by the capture loop. Report only with the writer idle.
+static uint32_t waitCount=0,waitRetriggers=0,capPauses=0;
+static uint64_t waitSamples=0;
 bool monitorNight(time_t sunrise) {
+  waitCount=waitRetriggers=capPauses=0;waitSamples=0;
   Writer::ok=true;
   const bool background=EventUpload::workerHandle!=nullptr;
   if(!calibrate())return false;
@@ -1175,12 +1179,25 @@ bool monitorNight(time_t sunrise) {
   if(!startMic()){logLine("ERROR monitor_microphone_start");return false;}
   bool recording=false,periodic=false;
   uint64_t nextPeriodicUs=esp_timer_get_time(),lastCandidateSample=0;
+  // Behind a busy writer, keep the ordinary end of an event and tentatively
+  // collect subsequent samples in the remaining space. A new trigger keeps
+  // that bridge. With no trigger the saved WAV ends at its original sample.
+  uint32_t heldEnd=0;
+  float heldPeak=0;
+  auto trimQuiet=[&](){
+    if(heldEnd){clipCount=heldEnd;clipPeakPower=heldPeak;heldEnd=0;}
+  };
   while(time(nullptr)<sunrise) {
     if(!clockKnown && Serial && (Serial.peek()=='!' || (!recording && Serial.peek()=='s')))break;
+    if(heldEnd && !Writer::working() && Writer::ok){
+      trimQuiet();
+      if(!Writer::handoff("event","post_event_tail"))return false;
+      recording=false;clipCount=0;
+    }
     if(background && !recording)Writer::tick();
     pattern(recording?2:1,2000);
     if(!readBlock()) {
-      captureErrors++;stopMic();Writer::wait(true);Writer::finish();
+      trimQuiet();captureErrors++;stopMic();Writer::wait(true);Writer::finish();
       pauseCapture("read_error",false);EventUpload::captureError();
       if(background)EventUpload::policy.captureHold=true;
       logLine("ERROR audio_read code=%d overflows=%u",lastReadError,(unsigned)((unsigned)overflowCount));
@@ -1193,6 +1210,10 @@ bool monitorNight(time_t sunrise) {
     if(recording) {
       size_t n=Night::append(clipCount,CLIP,PCM_BLOCK);appended=n;memcpy(clip+clipCount*RECORD_RATIO,widePCM,n*RECORD_RATIO*sizeof(int16_t));clipCount+=n;
       if(p>clipPeakPower)clipPeakPower=p;
+      if(heldEnd){
+        waitSamples+=n;
+        if(candidate){++waitRetriggers;heldEnd=0;}
+      }
       if(candidate){lastCandidateSample=runSamples;candidatesInClip++;}
       // Ask an older upload to yield before the second buffer fills.
       if(background && Writer::working() && (clipCount+PCM_SAMPLE_RATE_HZ/2>=CLIP ||
@@ -1218,7 +1239,16 @@ bool monitorNight(time_t sunrise) {
     bool maxed=clipCount>=CLIP;
     bool periodicDone=periodic && clipCount>=PERIODIC_CLIP_SECONDS*PCM_SAMPLE_RATE_HZ;
     bool tailDone=!periodic && runSamples-lastCandidateSample>=POST_EVENT_SECONDS*PCM_SAMPLE_RATE_HZ;
+    // A tail is a preferred file boundary. Only a full buffer imposes a
+    // hard deadline. Do not stop the sampler just to wait for verified SD I/O.
+    if(recording && tailDone && !maxed && background && Writer::working()){
+      if(!heldEnd){heldEnd=clipCount;heldPeak=clipPeakPower;++waitCount;}
+      EventUpload::cancel.store(true);
+      continue;
+    }
     if(recording && (maxed || periodicDone || tailDone)) {
+      const bool fullAtHandoff=maxed;
+      if(heldEnd){trimQuiet();maxed=false;}
       const char *why=periodic?"scheduled":(maxed?"max_duration":"post_event_tail");
       // Truncate a partial final block if a non-default periodic length is used.
       if(periodic && clipCount>PERIODIC_CLIP_SECONDS*PCM_SAMPLE_RATE_HZ)clipCount=PERIODIC_CLIP_SECONDS*PCM_SAMPLE_RATE_HZ;
@@ -1236,7 +1266,8 @@ bool monitorNight(time_t sunrise) {
         }
         continue;
       }
-      // Both buffers full. Do not overwrite either clip while the card stalls.
+      // At capacity or on worker failure retain the explicit gap path.
+      if(background && fullAtHandoff)++capPauses;
       if(background){++Writer::pauses;stopMic();Writer::wait(true);Writer::off();}
       pauseCapture(background?"writer_pressure":"save_wav",true);
       logLine("BACKGROUND hp_rms=%.3f threshold_rms=%.3f session_peak_hp_rms=%.3f",sqrtf(baselinePower),sqrtf(thresholdPower),sqrtf(sessionPeakPower));
@@ -1248,7 +1279,8 @@ bool monitorNight(time_t sunrise) {
       if(!startMic()){logLine("ERROR restart_after_save");return false;}
     }
   }
-  stopMic();if(background)Writer::finish();
+  trimQuiet();stopMic();if(background)Writer::finish();
+  logLine("WRITER_WAIT wait_count=%u wait_samples=%llu retriggers=%u cap_pauses=%u",unsigned(waitCount),(unsigned long long)waitSamples,unsigned(waitRetriggers),unsigned(capPauses));
   finishPreviousGap();noteRunEnd(clockKnown?"sunrise":"offline_boundary",true);
   if(recording && clipCount)if(!saveClip(periodic?"periodic":"event","sunrise_partial",true))return false;
   logLine("MONITOR_END sunrise_reached=%d utc_us=%lld",clockKnown,(long long)utcUs(esp_timer_get_time()));
@@ -1431,7 +1463,7 @@ void setup() {
   thisWake=resumedFromSleep?wakePlan:0;
   wakePlan=0;
   if(!resumedFromSleep){deliveryNextEpoch=0;morningSyncPending=false;deliveryAuditWeek=-1;deliveryNoProgress=0;}
-  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.18 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
+  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.19 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
   if(Recorder::device.wifi){WiFi.persistent(false);WiFi.mode(WIFI_OFF);DayLink::listen();}
   if(!Recorder::device.sd && !Recorder::device.wifi){buildFilters();return;}
   ring=(int16_t*)heap_caps_malloc(PRE*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -1786,6 +1818,6 @@ void fullStackTest() {
   if(ok){ok=enterAudible();stopMic();if(ok)ok=monitorNight(end);}
   closeSession(ok?"fullstack_complete":"fullstack_failed");
   bool passed=ok && !Resilience::latched && !storageFault && lastClipSave.sdOK && periodicClips>0 && EventUpload::workerHandle && !gapNumber && captureErrors==0;
-  Serial.printf("FULLSTACK_DONE pass=%d periodic=%u events=%u samples=%llu capture_errors=%u conversion_over_budget=%u completed_gap_seconds=%.6f last_gap_seconds=%.6f last_sd_seconds=%.6f sd_latched=%d folder=%s\n",passed,unsigned(periodicClips),unsigned(eventClips),(unsigned long long)totalSamples,unsigned(captureErrors),unsigned(overBudget),double(gapTotalUs)/1e6,double(lastCompletedGapUs)/1e6,double(lastClipSave.sdUs)/1e6,Resilience::latched,folder);
+  Serial.printf("FULLSTACK_DONE pass=%d periodic=%u events=%u samples=%llu capture_errors=%u conversion_over_budget=%u completed_gap_seconds=%.6f last_gap_seconds=%.6f last_sd_seconds=%.6f sd_latched=%d wait_count=%u wait_samples=%llu retriggers=%u cap_pauses=%u folder=%s\n",passed,unsigned(periodicClips),unsigned(eventClips),(unsigned long long)totalSamples,unsigned(captureErrors),unsigned(overBudget),double(gapTotalUs)/1e6,double(lastCompletedGapUs)/1e6,double(lastClipSave.sdUs)/1e6,Resilience::latched,unsigned(waitCount),(unsigned long long)waitSamples,unsigned(waitRetriggers),unsigned(capPauses),folder);
   printStatus();
 }

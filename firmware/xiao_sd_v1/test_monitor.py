@@ -33,7 +33,7 @@ static int overflowCount,lastReadError,captureErrors;
 static bool clockKnown=true;
 struct {void flush(){}}logFile;
 struct {int peek(){return 0;} operator bool(){return false;}}Serial;
-static int blocks,first,last,failAt;
+static int blocks,first,last,failAt,extra,freeAt;
 struct Record { string kind; uint64_t start; size_t n; bool valid; };
 static vector<Record> files;
 static bool stalled;
@@ -51,17 +51,21 @@ static void noteRunEnd(const char*,bool){}
 static void pauseCapture(const char*,bool){}
 static void finishPreviousGap(){}
 static void pattern(int,int){}
+static void releaseWriter();
 static bool readBlock(){
   if(++blocks==failAt)return false;
+  if(blocks==freeAt)releaseWriter();
   lastReadEnd=esp_timer_get_time();
   for(int i=0;i<1024;i++)widePCM[i]=int16_t((blocks-1)*1024+i);
   return true;
 }
-static float powerOf(int16_t*,size_t){return blocks>=first && blocks<=last?17:16;}
+static float powerOf(int16_t*,size_t){return ((blocks>=first && blocks<=last) || blocks==extra)?17:16;}
 static bool saveClip(const char* kind,const char*,bool valid){
   // Check every PCM16 sample, including both sides of non-aligned boundaries.
-  uint64_t absolute=uint64_t(blocks-(blocks==failAt))*PCM_BLOCK-clipCount;
-  if(clipCount==CLIP && first==2100 && !files.empty())absolute=2100*512-PRE;
+  // Use the recorded start, not the handoff time. Delayed files must
+  // contain the original PCM without any tentative quiet suffix.
+  assert(clipStartUs>=1000000);
+  uint64_t absolute=((clipStartUs-1000000)*PCM_SAMPLE_RATE_HZ+500000)/1000000;
   assert(clipCount<=CLIP);
   for(size_t j=0;j<clipCount*RECORD_RATIO;j++)assert(clip[j]==int16_t(absolute*2+j));
   files.push_back({kind,clipStartUs,clipCount,valid});return true;
@@ -83,12 +87,13 @@ namespace Writer {
    clip=clip==memory[0]?memory[1]:memory[0];busy=stalled;return true;
  }
 }
+static void releaseWriter(){Writer::busy=false;stalled=false;}
 '''
 main+=between('void remember(', 'void put16(')+between('void acceptRead() {','int compareFloat(')
-main+=between('bool monitorNight(time_t sunrise) {','void printSchedule(')
+main+=between('static uint32_t waitCount=','void printSchedule(')
 main+=r'''
 void reset(int begin,int end){
- blocks=failAt=starts=captureErrors=Writer::rollovers=Writer::pauses=0;first=begin;last=end;
+ blocks=failAt=starts=captureErrors=Writer::rollovers=Writer::pauses=freeAt=extra=0;first=begin;last=end;
  files.clear();stalled=Writer::busy=false;EventUpload::cancel=false;
 }
 int main(){
@@ -106,6 +111,40 @@ int main(){
  assert(files.size()==2 && files[1].n==PRE+563*512);
  reset(1,5000);stalled=true;assert(monitorNight(4000));
  assert(Writer::pauses==1 && starts==2 && EventUpload::cancel && files.size()==3);
+ assert(capPauses==1 && !waitCount);
+ // A 10s scheduled write is busy for 6.53s. A 3.50s event must finish
+ // at the original sample even though handoff is deferred by 2.33s.
+ reset(2100,2100); stalled=true;freeAt=3100;assert(monitorNight(3500));
+ assert(waitCount==1 && waitSamples==(3100-2663)*512 && !waitRetriggers);
+ assert(starts==1 && !Writer::pauses && !capPauses && EventUpload::cancel);
+ assert(files.size()==2 && files[1].n==PRE+563*512 && files[1].valid);
+ // Retrigger while the second buffer is held. Keep every sample of the
+ // bridge, then the complete normal tail after the new detection.
+ reset(2100,2100);stalled=true;freeAt=3100;extra=2900;assert(monitorNight(3600));
+ assert(waitCount==1 && waitRetriggers==1 && starts==1 && !Writer::pauses);
+ assert(files.size()==2 && files[1].n==PRE+(2900-2100+563)*512);
+ // Repeated waits in one clip, then a real rollover during the bridge.
+ reset(2100,2100);stalled=true;freeAt=3700;extra=2850;assert(monitorNight(3900));
+ assert(waitCount==2 && waitRetriggers==1 && !capPauses && !Writer::pauses);
+ assert(files.size()==2 && files[1].n==PRE+(2850-2100+563)*512);
+ reset(2100,2100);stalled=true;freeAt=3800;extra=3650;assert(monitorNight(4400));
+ assert(waitCount==1 && waitRetriggers==1 && !capPauses && !Writer::pauses);
+ assert(files.size()==3 && files[1].n==CLIP && files[2].start==files[1].start+10000000);
+ assert(files[2].n==PRE+(3650-2100+563)*512-CLIP);
+ // An inherited tail may contain no new candidates after a file boundary.
+ reset(1,1850);stalled=true;freeAt=3150;assert(monitorNight(3400));
+ assert(waitCount==1 && !Writer::pauses && files.size()==2);
+ assert(files[1].n==(1850+563)*512-CLIP);
+ // Drain a held quiet tail at the end of the session and on read failure.
+ reset(2100,2100);stalled=true;assert(monitorNight(2850));
+ assert(waitCount==1 && files.size()==2 && files[1].n==PRE+563*512 && files[1].valid);
+ reset(2100,2100);stalled=true;failAt=2850;assert(!monitorNight(3000));
+ assert(waitCount==1 && files.size()==2 && files[1].n==PRE+563*512 && !files[1].valid);
+ // An indefinitely stalled writer must never lead to a buffer overwrite.
+ reset(2100,2100);stalled=true;assert(monitorNight(4200));
+ assert(waitCount==1 && files.size()==2 && files[1].n==PRE+563*512);
+ assert(capPauses==1 && Writer::pauses==1 && starts==2);
+ puts("PASS quiet tail retention, retrigger continuity, repeated deferrals, rollover, session drain and hard cap");
  reset(1,5000);failAt=2000;assert(!monitorNight(4000));
  assert(captureErrors==1 && files.size()==2 && !files[1].valid && EventUpload::policy.captureHold);
  Night::Rank q[3];

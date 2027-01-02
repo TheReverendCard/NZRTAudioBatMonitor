@@ -155,7 +155,7 @@ inline void probe(){
     Resilience::fault("recovery_folder",folder);SD.end();sdMounted=false;return;
   }
   wifiOnly=storageFault=false;deliveryWaitForCard=false;
-  logLine("SESSION_RECOVERED version=1.0.18 clock_known=%d",clockKnown);
+  logLine("SESSION_RECOVERED version=1.0.19 clock_known=%d",clockKnown);
 }
 inline void perform(){
   if(!sdMounted && strncmp(folder,"/bench_",7))probe();

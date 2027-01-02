@@ -25,8 +25,8 @@ link=(f/'DayLink.h').read_text()
 assert link.index('WIFI_ALL_CHANNEL_SCAN')<link.index('WIFI_CONNECT_AP_BY_SIGNAL')
 assert s.count('DayLink::prepareStation();')==2 and 'DayLink::apTag()' in s
 assert 'DayLink::stats.active' in h and 'DayLink::post(' in h
-assert 'XiaoSD-1.0.18' in (f/'DayLink.h').read_text()
-assert 'XiaoSD-1.0.18' in h and 'Xiao SD v1.0.18 STATUS' in s
+assert 'XiaoSD-1.0.19' in (f/'DayLink.h').read_text()
+assert 'XiaoSD-1.0.19' in h and 'Xiao SD v1.0.19 STATUS' in s
 assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DeliveryPlan::retrySeconds(0)' in s and 'DeliveryPlan::retrySeconds(255)' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
@@ -73,4 +73,4 @@ assert 'V1USB::holdAwake()' in s[s.index("void maybeSleepDaytime("):s.index("voi
 assert 'if(lastSyncAttemptOK && Serial && !V1USB::active())printStatus();' in s
 assert 'DayLink::stats.interrupted=bench?nullptr:interruptDayDelivery;' in s
 assert 'interrupted())?UINT64_MAX:ms()' in link and 't.stop="usb_requested"' in q
-print('V1.0.18 source invariants PASS (not hardware or transport qualification)')
+print('V1.0.19 source invariants PASS (not hardware or transport qualification)')

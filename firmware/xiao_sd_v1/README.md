@@ -1,6 +1,14 @@
-# V1 recorder 1.0.18
+# V1 recorder 1.0.19
 
-2 January 2027 NZDT.  **Bench candidate** on the experimental branch.  Preserve the 1.0.17 installation and original field card.  Firmware installation, USB streaming, SD recording, delivery and overnight qualification each need independent evidence.
+2 January 2027 NZDT.  **Bench candidate** on the experimental branch.  Preserve the 1.0.18 installation and original field card.  Firmware installation, USB streaming, SD recording, delivery and overnight qualification each need independent evidence.
+
+## Waiting for the SD writer
+
+The 1.0.18 Windows mic and post-sync status tests passed.  Its 90-second bench run stopped before delivery with 3.882342 seconds of conservative gap accounting despite zero audio read errors.  The old loop could stop the microphone when a short event reached its preferred end and the previous save had yet to finish.  Bench recordings skip live event uploads and scoring.
+
+1.0.19 keeps listening past a three-second tail while the writer is occupied and the active buffer has room.  A quiet wait is trimmed back to the original endpoint.  A new trigger during that wait retains the intervening samples and starts a fresh tail in the same event.  This can merge closely spaced detections, so file and downstream score counts may differ.  No additional full audio buffer is allocated.  The detector, default upload policy, SD verification, 10-second file cap and zero-gap bench requirement remain unchanged.
+
+The session log and bench summary count these waits (`wait_count`), samples accepted during them (`wait_samples` at 96 kHz), triggers during a wait (`retriggers`) and full-buffer pressure stops (`cap_pauses`).  A wait does not imply lost audio.  Inspect `GAP_BEGIN` and `GAP_END` for actual pauses.  Very slow cards or prolonged stalls can still exhaust both buffers.  No zero-gap guarantee is implied.  Bench folders left over from a previous test can transfer during the first manual upload.
 
 ## USB and daytime checks
 
@@ -17,7 +25,7 @@ V1 keeps the existing 96 kHz detector, 512-sample windows, 20 kHz high-pass, twi
 
 After calibration, core 1 hands off a completed clip and an immutable snapshot of its timing and detector statistics.  Core 0 saves the first buffer, verifies it before and after remount, publishes metadata, scores it and handles eligible transfers.  Core 1 can acquire the next clip into the other buffer.  The two full buffers require 7.68 MB together.  No third full clip is allocated.  The startup recording and manual capture test retain the synchronous path.
 
-An approaching second completion requests cancellation of an outstanding transfer.  If both buffers are still occupied, V1 pauses, preserves the completed audio and logs a writer_pressure gap.  Missing worker memory uses the older synchronous path.  An audio read failure preserves a partial file as invalid and suspends background night transfers for the boot.  Real SD and USB interference, timing, temperature and power still need measurement.
+An approaching second completion requests cancellation of an outstanding transfer.  If the second buffer reaches capacity before the writer is free, V1 pauses, preserves the completed audio and logs a writer_pressure gap.  Missing worker memory uses the older synchronous path.  An audio read failure preserves a partial file as invalid and suspends background night transfers for the boot.  Real SD and USB interference, timing, temperature and power still need measurement.
 
 ## Transfer and recognition
 

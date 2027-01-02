@@ -1,4 +1,4 @@
-# V1 1.0.18 USB microphone and SD recovery
+# V1 1.0.19 USB microphone and SD recovery
 
 Use an ESP32-S3 XIAO with Espressif Arduino 4.0.0, OPI PSRAM, USB-OTG (TinyUSB), and CDC, MSC and DFU **disabled on boot**.  On this board the CLI options are `USBMode=default,CDCOnBoot=cdc,MSCOnBoot=default,DFUOnBoot=default`.  Normal setup starts the management serial port and microphone together.  The alternate auto-CDC build starts serial and audio but cannot export the card.  A hardware-CDC build has serial only.
 

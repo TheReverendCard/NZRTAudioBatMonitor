@@ -135,7 +135,7 @@ inline DayTransport::Result request(const char *url,const char *token,const char
     "POST %s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n"
     "Authorization: Bearer %s\r\nContent-Length: %u\r\n"
     "X-Name: %s\r\nX-FNV1a: %08lx\r\nX-Capture-Valid: %d\r\n"
-    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.18\r\n"
+    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.19\r\n"
     "X-Sample-Rate: %u\r\nX-Live: %d\r\n\r\n",path,server,unsigned(io.port),token,unsigned(n),
     name,(unsigned long)hash,int(valid),(long long)utc,unsigned(rateHz),int(live && clip && valid));
   if(h<0 || h>=int(sizeof(headers)))return bad;
