@@ -16,7 +16,9 @@ The Arduino ESP32 4.0.0 USBCDC driver sets the console connected flag only with 
 
 Use `Install-V1.py --status --watch` with Python 3.12 to continue after an upload.  It checks the running application without flashing and starts the log-only watcher after a successful check.  Give it up to 112 seconds once the application port is found.  If the board is asleep, tap RESET once with BOOT released.  Reserve BOOT for a deliberate loader operation.  The watcher stays open after verification.  Stopping that watcher leaves the usual WAV receiver independent.
 
-Host simulations covered successful status, a transient busy port, no serial response and an unknown clock.  Check the actual device receipt before declaring verification successful.
+The next check confirmed 1.0.17, near-event mode and all non-clock flags, then reported NTP success after a pre-sync Clock_known=0 block.  The checker previously kept the first reading until timeout.  The firmware sets clockKnown and anchors UTC before printing the successful NTP result.  This is evidence of synchronisation at that moment.  The absence of a later status block is unresolved.  The SD delivery pass and active recording can both delay serial service.
+
+The private checker now requests another status after a successful sync.  When the only missing check was Clock_known=0 and the same verified connection reports a complete, recent NTP success, it allows seven seconds for the preferred fresh block.  The fallback receipt retains Clock_known_at_status=0 and marks clock_confirmed_by_ntp=1 and post_sync_status=0.  It cannot verify subsequent responsiveness, card state or recording quality.  Never infer a successful sync across port changes or from an old saved receipt.  Sixteen simulated scenarios cover the normal route, transient port errors, a later NTP result, an intervening reset, invalid clock evidence and independent faults.  A real follow-up check is still required.
 
 ## Historical 1.0.15 baseline
 
