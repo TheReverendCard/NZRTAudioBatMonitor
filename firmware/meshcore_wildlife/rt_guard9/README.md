@@ -1,6 +1,13 @@
 # V2 GUARD9 firmware candidate
 
-**2 January 2027**  This branch contains the new source and desktop tests for `NZRT-J6-GUARD-9`.  [GUARD8U](../rt_guard8u/) is the last hardware baseline for this work.  A successful desktop replay does not establish ESP32 timing or a successful deployment.
+**2 January 2027**  A site-configured build of `NZRT-J6-GUARD-9` is installed on V2.  This source snapshot and its tests use [GUARD8U](../rt_guard8u/) as the reference.  The build uses the same detector sensitivity, score thresholds and 192 kHz USB microphone profile.
+
+## Deployment checks
+
+- The application write and whole-flash readback passed.  Following USB reconnection, startup checks confirmed Wi-Fi time, USB microphone readiness, selective mode, radio forwarding and the existing acoustic station binding.
+- A separate maintenance operation rebuilt the damaged SPIFFS volume.  A fresh backup, protected file comparison and full readback verified that identity and preferences were preserved and no bytes outside the filesystem changed.  The receiver subsequently confirmed a fresh journal segment with 14 verified saves and zero journal errors.
+- The first post-repair startup check stopped when the local tool reused its pre-repair log filename.  Startup checks now write separate logs.  The follow-up check passed for UTC, USB microphone readiness, forwarding, station binding and a new verified flash save.
+- Device timings under sustained capture, a real Wi-Fi outage, BatGizmo recording on this build and end-to-end bat notifications still need field validation.
 
 ## What changed
 
