@@ -28,4 +28,4 @@ jobs:
           arduino-cli core update-index --additional-urls "$index"
           arduino-cli core install esp32:esp32@4.0.0 --additional-urls "$index"
       - name: Compile XIAO ESP32-S3 with OPI PSRAM
-        run: arduino-cli compile --jobs 2 --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,CDCOnBoot=default xiao_bat_overnight
+        run: arduino-cli compile --jobs 2 --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,USBMode=default,CDCOnBoot=cdc,MSCOnBoot=default,DFUOnBoot=default xiao_bat_overnight
