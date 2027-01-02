@@ -8,6 +8,16 @@ The last verified installed V1 is 1.0.16.  Its daylight no-card suppression is r
 
 The optional [policy adapter](../firmware/xiao_sd_v1/remote/V1_POLICY.md) and [whole-clip watcher](../tools/receiver-shadow/README.md) are prepared.  They require local deployment for remote settings and explicit live receipts.  Keep alerts disarmed unless enabled for the device.  The hardware trials, V2 and V3 porting, BLE provisioning and authenticated OTA remain open.  This branch does not change live services or either of those recorders.
 
+### USB verification after a 1.0.17 upload
+
+The first 1.0.17 upload completed and V1 enumerated as the TinyUSB application.  The initial desktop status check timed out.  Keep flash completion separate from the running health receipt and from recording qualification.
+
+The Arduino ESP32 4.0.0 USBCDC driver sets the console connected flag only with DTR and RTS both asserted.  The previous local checker left RTS low.  Individual log lines could arrive while the recorder still withheld the status block.  The corrected private installer asserts both lines on the verified application port, checks identity again before writing and sends only the lower-case s command at 115200 baud.  Keep Serial Monitor and USB microphone clients closed while checking.  The application port can differ from the loader port.
+
+Use `Install-V1.py --status --watch` with Python 3.12 to continue after an upload.  It checks the running application without flashing and starts the log-only watcher after a successful check.  Give it up to 112 seconds once the application port is found.  If the board is asleep, tap RESET once with BOOT released.  Reserve BOOT for a deliberate loader operation.  The watcher stays open after verification.  Stopping that watcher leaves the usual WAV receiver independent.
+
+Host simulations covered successful status, a transient busy port, no serial response and an unknown clock.  Check the actual device receipt before declaring verification successful.
+
 ## Historical 1.0.15 baseline
 
 V1 already runs as an autonomous monitor on ordinary USB power with no battery.  Preserve that behaviour across profiles.  A power supply alone does not open a USB audio stream.  Presenting V1 to a computer or phone as a USB microphone is separate work.
