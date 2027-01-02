@@ -1,0 +1,27 @@
+name: MeshCore nRF companion dedup candidate
+on:
+  push:
+    branches: [exp/meshcore-companion-dedup]
+    paths: ['firmware/meshcore_trapnz/companion_dedup/**', '.github/workflows/meshcore-companion-dedup.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  companion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test cache and validate overlay
+        run: |
+          python firmware/meshcore_trapnz/companion_dedup/prepare.py --self-test
+          git clone --branch companion-v1.19.0 --depth 1 https://github.com/meshcore-dev/MeshCore.git /tmp/meshcore-companion
+          python firmware/meshcore_trapnz/companion_dedup/prepare.py /tmp/meshcore-companion --check
+          python firmware/meshcore_trapnz/companion_dedup/prepare.py /tmp/meshcore-companion
+      - name: Compile nRF52840 BLE companion
+        run: |
+          python -m pip install platformio==6.1.18
+          pio run -d /tmp/meshcore-companion -e Xiao_nrf52_companion_radio_ble
