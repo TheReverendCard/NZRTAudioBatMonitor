@@ -164,6 +164,7 @@ void mixedOutage() {
       identity(firstBat,key,id);
       snprintf(frame,sizeof frame,"BA1,%u,1799999999,3800",reports+i);
       assert(live.ingest(key,frame)==Result::ok);
+      if(i==1){ unsigned queued=live.queued(); assert(live.ingest(key,frame)==Result::duplicate); assert(live.queued()==queued); }
     }
     identity(0,key,id);
     assert(live.ingest(key,"TN1,29,1799999999,X,X,3300,0")==Result::ok);

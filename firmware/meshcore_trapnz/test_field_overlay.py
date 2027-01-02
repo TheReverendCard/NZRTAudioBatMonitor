@@ -104,7 +104,7 @@ void MyMesh::getPeerSharedSecret
   int i = matching_peer_indexes[sender_idx];
   if (i < 0 || i >= acl.getNumClients()) {
 """ + mesh
-        changes = {MESH: mesh.encode(), SETUP: setup.encode(), Path("SiteGateway.cpp"): b"D5-01-r7",
+        changes = {MESH: mesh.encode(), SETUP: setup.encode(), Path("SiteGateway.cpp"): b'#include "Gateway.h"\nD5-01-r7\n  if (!direct || !response || !cap) return false;',
                    Path("MyMesh.h"): b"#include <Mesh.h>\n  int  matching_peer_indexes[MAX_CLIENTS];"}
         overlay_r8.stage(changes, Path("."))
         self.assertIn(b"D5-01-r10", changes[Path("SiteGateway.cpp")])
@@ -118,9 +118,11 @@ void MyMesh::getPeerSharedSecret
         sensor = changes[MESH].decode().split("void MyMesh::sensorMessage(", 1)[1]
         self.assertIn("siteRecord(key,data,len,direct,", sensor)
         self.assertIn("sendDirect(response,packet->path,0,", sensor)
-        self.assertNotIn("sendFlood(", sensor)
+        self.assertIn("sendFloodReply(response,TXT_ACK_DELAY,packet->getPathHashSize())", sensor)
+        self.assertNotIn("createGroupDatagram", sensor)
+        self.assertIn(b"BatRoute::durableReceipt(direct,event.kind==BatActivity)", changes[Path("SiteGateway.cpp")])
         guard = sensor[sensor.index("const bool direct="):sensor.index("uint8_t buf[")]
-        self.run_cpp(ROUTE_HARNESS.replace("// GUARD", guard))
+        self.run_cpp(ROUTE_HARNESS.replace("// ROUTE_POLICY", (Path(__file__).parent / "BA1Route.h").read_text().replace("#pragma once", "")).replace("// GUARD", guard))
 
     def test_dispatch(self):
         # Execute the generated C++ fragment with a fake stock CLI and peer.
@@ -145,25 +147,34 @@ void MyMesh::getPeerSharedSecret
 
 ROUTE_HARNESS = r'''
 #include <cassert>
-enum { ROUTE_TYPE_FLOOD=1, ROUTE_TYPE_DIRECT=2 };
+// ROUTE_POLICY
+enum { ROUTE_TYPE_TRANSPORT_FLOOD=0, ROUTE_TYPE_FLOOD=1, ROUTE_TYPE_DIRECT=2, ROUTE_TYPE_TRANSPORT_DIRECT=3 };
 struct Packet {
   int route, path_len;
-  int getRouteType() const { return route; }
-  int getPathHashCount() const { return path_len & 63; }  // v1.19.0 Packet.h
+  bool isRouteDirect() const { return route==ROUTE_TYPE_DIRECT || route==ROUTE_TYPE_TRANSPORT_DIRECT; }
+  bool isRouteFlood() const { return route==ROUTE_TYPE_FLOOD || route==ROUTE_TYPE_TRANSPORT_FLOOD; }
+  int getPathHashCount() const { return path_len & 63; }
 };
-bool eligible(const Packet* packet) {
+void route(const Packet* packet, bool bat, bool& accept, bool& receipt) {
   // GUARD
-  return direct;
+  accept=true;
+  receipt=BatRoute::durableReceipt(direct,bat);
 }
 int main() {
   for (int width=1; width<=3; ++width) {
-    Packet p={ROUTE_TYPE_DIRECT, (width-1)<<6};
-    assert(eligible(&p));
-    ++p.path_len;
-    assert(!eligible(&p));
-    --p.path_len;
-    p.route=ROUTE_TYPE_FLOOD;
-    assert(!eligible(&p));
+    for (int routeType=0; routeType<4; ++routeType) {
+      Packet p={routeType, (width-1)<<6};
+      for(int hop=0;hop<2;++hop) {
+        p.path_len=((width-1)<<6)|hop;
+        for(int bat=0;bat<2;++bat){
+          bool a=false,r=false;
+          route(&p,bat!=0,a,r);
+          bool df=p.isRouteDirect() && !hop, flood=p.isRouteFlood();
+          assert(a==(df||flood));
+          assert(r==(a&&(df||(bat!=0))));
+        }
+      }
+    }
   }
 }
 '''
