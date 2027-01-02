@@ -1,0 +1,65 @@
+# Shared recorder firmware and V1 delivery proposal
+
+2 January 2027 NZDT.  Design note and replay results only.  Changes below are proposed unless marked installed.
+
+## Installed baseline
+
+V1 [1.0.15](../firmware/xiao_sd_v1/README.md) passed its local post-flash status check on 2 January.  The clock was known, both recording buffers and the upload slot were available, shadow scoring was ready, priority enforcement was off and no capture hold or storage fault was reported.  The check does not validate a night of operation.  Keep the known working version available for rollback.
+
+V1 currently offers each eligible triggered WAV for immediate transfer after SD verification.  It has one background upload slot.  A busy slot, cooldown, unsuccessful transfer or unavailable worker can leave a file waiting for daylight.  Scheduled recordings normally wait for daylight.  The event POST has a 20-second deadline.  A complete ten-second clip contains 3.84 MB, requiring more than 192 kB/s to include an acknowledgement in that budget.  V1 can listen during a transfer but still stops to save and verify SD audio.  On cold boot, current firmware requires configured Wi-Fi and fresh time for scheduled recording.
+
+## Shared direction
+
+Use one maintained source tree with small board profiles for pins, microphone acquisition, available memory, USB support, SD, Wi-Fi, Bluetooth and LoRa.  Keep physical capability, operator choice and current availability separate.  A missing optional peripheral on a board sold without it is normal.  An expected card disappearing is a fault.  Compile out unavailable drivers.  Keep detector choice separate from the board profile.
+
+| Operating case | Intended behaviour |
+|---|---|
+| Phone or computer opens USB audio | Use the existing V3 TinyUSB microphone path with V1's full-rate PCM.  Stream 192 kHz mono PCM16 on supported boards without requiring a card, Wi-Fi, a battery or time sync.  Keep serial controls. |
+| USB power supply or battery, no audio host | Run the selected monitor profile.  Do not infer microphone mode from USB power or serial connection.  Return to monitoring after host audio closes if power remains. |
+| Working SD, no configured or reachable Wi-Fi | Record locally.  Allow time input by USB or a trusted radio source where fitted.  With unknown time, allow continuous capture using boot ID and sample offsets.  Mark UTC unknown and avoid scheduled sleep until time is trustworthy. |
+| No SD, usable network | Prioritise delivery of the only audio copy.  Do not defer a RAM-only clip on a low score.  Bound buffering and count losses explicitly. |
+| No durable storage and no reachable audio sink | Offer USB microphone operation, local indication or available metadata reporting.  Never claim that audio is archived. |
+| Optional LoRa | Use for clock or compact metadata only when fitted, configured and tested.  V1 has no such radio. |
+
+## V1 decisions
+
+1. **Record.**  Keep the existing 512-sample detector at 96 kHz, 20 kHz high-pass, RMS threshold of twice background with a floor of 4, 192 kHz WAV, up to 0.5 s pre-trigger, three-second tail, ten-second limit and scheduled samples.  Neither transfer nor alert policy can veto a recording.  Compare actual listening gaps as well as detector output.
+2. **Deliver.**  Default to trying every triggered WAV promptly.  When work accumulates, favour likely bat clips and treat unscored clips as unknown.  Use PulseMix to order a queue only when a choice exists.  Age waiting items so they cannot starve.  Drain the queue during quiet intervals, even before dawn.  Keep the daylight scan to reconcile receipts.  Retain explicit morning-only and optional strict priority-only overnight modes.
+3. **Notify.**  Require an opt-in, a fresh trusted capture time, an eligible live event and deduplication.  Exclude tests, routine clips, replay and stale backlog.  Use a separate threshold on the adjusted whole-clip model, initially in shadow.  The current [watcher](../tools/receiver-shadow/README.md) scores only PulseMix priorities and cannot send alerts.  To make live decisions independent of queue order, allow scoring of all timely arrivals.  A delayed WAV cannot support an instant receiver decision.  For a metadata-only path, qualify an onboard prediction separately.
+
+### Queue implementation
+
+Reuse verified SD file identities and receipts.  Queue file references with score, age and byte count.  Keep one SD owner and bounded reads.  Yield to capture and writing.  Avoid an unbounded queue or a third full-size RAM clip.  Let a busy worker finish its current transfer.  Start the next queued file at an eligible idle opportunity, reusing the association during bursts.  On stalls, apply backoff and preserve outstanding receipts.  Test a size-aware transfer budget with separate no-progress, cancellation and shutdown limits before changing the 20-second cap.  Report pending count and bytes, oldest age, effective delivered B/s, timeouts, retries, missing acknowledgements, capture gaps and radio time.
+
+### Replay evidence
+
+For the night starting 1 January, all 741 triggered 192 kHz mono PCM16 receipts were checked against the audio.  The 20 scheduled samples are excluded.  Total event PCM was 1,132.34 MB.  The interval from first to last event start averaged about 32 kB/s.  The largest rolling ten-minute load was 104.21 MB across 35 event starts, about 174 kB/s.  These are production rates, excluding Wi-Fi and receiver overhead.  Actual service capacity varies.  A night-wide noise count cannot predict whether the radio can keep up.
+
+| First-second mix53 priority | 1 January events | 1 January PCM, MB | Prior 12 nights, graded event WAVs | Grade 4–5 prioritised |
+|---|---:|---:|---:|---:|
+| All | 741 | 1,132.34 | 3,153 | 32/32 |
+| Existing cutoff, 38.009174833370665 | 63 | 118.47 | 412 | 32/32 |
+| 40 | 43 | 80.95 | 321 | 32/32 |
+| 42 | 35 | 64.69 | 231 | 32/32 |
+| 45 | 22 | 39.10 | 148 | 30/32 |
+
+Replaying the adjusted whole-clip model on **all 741** event WAVs produced the same three scores at or above 2,000 as the original two-stage replay.  All three cleared 42 in the first stage.  Only one cleared 45.  These are ungraded candidate recordings.  Priority bytes are neither an estimate of actual traffic saved nor a cap on delivery.
+
+The 12 graded nights starting 19–30 December used the existing first-second cutoff followed by the adjusted V3 Trial 01 peak.  Each row counts clips, not distinct bat passes.
+
+| Peak required | Grade 5 of 22 | Grade 4 of 10 | Grades 1–3 of 3,121 |
+|---|---:|---:|---:|
+| 1,080 | 22 | 7 | 6 |
+| 1,404 | 22 | 6 | 6 |
+| 2,000 | 22 | 5 | 0 |
+| 2,500 | 18 | 2 | 0 |
+
+Use 38.009 as the displayed starting priority and 42 as an optional stricter trial.  Retain full precision in code.  Start notification evaluation at 2,000.  This adjusted score applies to V1 audio, independently of V3's field threshold.  Recheck on independent nights.  These data cannot establish sensitivity to unrecorded calls or future false-alert rates.
+
+## Configuration and rollout
+
+Use one versioned settings model across USB serial, authenticated Wi-Fi check-ins and later Bluetooth LE setup.  Expose upload scheduling, queue priority, alert eligibility, alert threshold and freshness separately.  Preserve the last validated configuration, reject unsupported settings and report the applied revision.  Keep the existing timing protocol compatible with older clients.  Protect the reference capture profile from accidental changes.  The current timing endpoint needs a receiver update and cannot set thresholds.
+
+Reuse V3's queued writer, remount checks and recovery concepts where they fit V1 memory and SD verification.  Bench-test with a real microphone, simultaneous writes, no network, a removed card, a slow receiver, a lost acknowledgement, a power interruption and USB host changes.  Compare listening time, queue age and energy with 1.0.15 before rollout.  Keep V2 and V3 deployments independent until each profile passes.
+
+For later Wi-Fi OTA, the V1 default 8 MB layout already assigns two application slots.  Verify the actual partition table, board identity, image authenticity and bootloader rollback behaviour for each target.  Stage only in a maintenance window with sufficient power, preserve settings and the recording card, then confirm capture and storage after reboot before accepting the update.  Test interrupted and failed updates on a spare unit.  Keep USB recovery available.
