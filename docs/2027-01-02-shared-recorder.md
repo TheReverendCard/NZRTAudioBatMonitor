@@ -4,18 +4,20 @@
 
 ## Installed baseline
 
+V1 already runs as an autonomous monitor on ordinary USB power with no battery.  Preserve that behaviour across profiles.  A power supply alone does not open a USB audio stream.  Presenting V1 to a computer or phone as a USB microphone is separate work.
+
 V1 [1.0.15](../firmware/xiao_sd_v1/README.md) passed its local post-flash status check on 2 January.  The clock was known, both recording buffers and the upload slot were available, shadow scoring was ready, priority enforcement was off and no capture hold or storage fault was reported.  The check does not validate a night of operation.  Keep the known working version available for rollback.
 
 V1 currently offers each eligible triggered WAV for immediate transfer after SD verification.  It has one background upload slot.  A busy slot, cooldown, unsuccessful transfer or unavailable worker can leave a file waiting for daylight.  Scheduled recordings normally wait for daylight.  The event POST has a 20-second deadline.  A complete ten-second clip contains 3.84 MB, requiring more than 192 kB/s to include an acknowledgement in that budget.  V1 can listen during a transfer but still stops to save and verify SD audio.  On cold boot, current firmware requires configured Wi-Fi and fresh time for scheduled recording.
 
 ## Shared direction
 
-Use one maintained source tree with small board profiles for pins, microphone acquisition, available memory, USB support, SD, Wi-Fi, Bluetooth and LoRa.  Keep physical capability, operator choice and current availability separate.  A missing optional peripheral on a board sold without it is normal.  An expected card disappearing is a fault.  Compile out unavailable drivers.  Keep detector choice separate from the board profile.
+The agreed direction is one maintained source tree for V1, V2 and V3, with independent hardware and recognition profiles.  Use a shared recorder core with small board profiles for pins, microphone acquisition, available memory, USB support, SD, Wi-Fi, Bluetooth and LoRa.  Keep physical capability, operator choice and current availability separate.  A missing optional peripheral on a board sold without it is normal.  An expected card disappearing is a fault.  Compile out unavailable drivers.  Keep detector choice separate from the board profile.
 
 | Operating case | Intended behaviour |
 |---|---|
 | Phone or computer opens USB audio | Use the existing V3 TinyUSB microphone path with V1's full-rate PCM.  Stream 192 kHz mono PCM16 on supported boards without requiring a card, Wi-Fi, a battery or time sync.  Keep serial controls. |
-| USB power supply or battery, no audio host | Run the selected monitor profile.  Do not infer microphone mode from USB power or serial connection.  Return to monitoring after host audio closes if power remains. |
+| USB power supply or battery, no audio host | Preserve V1's existing battery-free monitor operation.  Do not infer microphone mode from USB power or serial connection.  Return to monitoring after host audio closes if power remains. |
 | Working SD, no configured or reachable Wi-Fi | Record locally.  Allow time input by USB or a trusted radio source where fitted.  With unknown time, allow continuous capture using boot ID and sample offsets.  Mark UTC unknown and avoid scheduled sleep until time is trustworthy. |
 | No SD, usable network | Prioritise delivery of the only audio copy.  Do not defer a RAM-only clip on a low score.  Bound buffering and count losses explicitly. |
 | No durable storage and no reachable audio sink | Offer USB microphone operation, local indication or available metadata reporting.  Never claim that audio is archived. |
