@@ -1,5 +1,5 @@
 /*
-Xiao SD overnight pilot v1.0.14 delivery candidate
+Xiao SD overnight pilot v1.0.15 hybrid delivery and shadow scoring
 Target: Arduino ESP32 4.0.0, XIAO ESP32S3, OPI PSRAM, USB CDC On Boot.
 
 EDIT WIFI_SSID and WIFI_PASSWORD BELOW before uploading. Use a 2.4GHz network.
@@ -35,8 +35,7 @@ Clock: ESP32 RTC normally retains wall time through deep sleep. Validate a
 small retained checkpoint on timer wake; cold/brownout/untrusted wake needs
 fresh NTP. Wake for adaptive sync (up to 3 consecutive failures, 15 min apart) and 5 min before
 monitoring for one pre-night sync. Failure with valid retained time does not
-prevent recording. RTC drift is measured, not assumed zero. Radio is disabled
-before audio. Optional RAM-to-WiFi backups; no inbound web interface or LoRa transmission.
+prevent recording. RTC drift is measured, not assumed zero. The radio sleeps between attempts. Optional RAM-to-WiFi backups; no inbound web interface or LoRa transmission.
 
 Files: /night_YYYYMMDDTHHMMSSZ_NNN/ or /startup_.../ with session.txt and WAVs.
 CSV-like key=value logs: schedule, reset cause, time-sync state, events, payload
@@ -44,7 +43,7 @@ FNV-1a hashes, sample counts, clipping, failures, listen spans and blind interva
 Blind-start bounds include queued DMA audio (up to42.667ms). WAV UTC start is
 estimated from the first read of each continuous run; it is not hardware-timed.
 Sample clock drift/latency remain to be measured against AR4. Full readback of completed WAVs; optional independent RAM-to-WiFi backup.
-No SD or WiFi operations while listening. Incomplete run after power loss can leave an
+Only the single optional RAM upload worker uses WiFi during listening. Incomplete run after power loss can leave an
 unfinished last WAV/log; earlier flushed files should still be checked offline.
 
 Serial Monitor 115200: send s for status while idle/sync/fault waiting.
@@ -87,7 +86,9 @@ const char *BACKUP_BASE_URL = "YOUR_BACKUP_BASE_URL";
 const char *BACKUP_TOKEN = "YOUR_BACKUP_TOKEN";
 // Set false after a replacement card passes its storage test.
 constexpr bool FORCE_WIFI_ONLY = false;
-constexpr bool WIFI_BACKUP_HEALTHY_SD = false; // true restores immediate duplicate uploads
+constexpr bool WIFI_BACKUP_HEALTHY_SD = false; // legacy blocking upload path, keep off
+constexpr bool REMOTE_DELIVERY_CONTROL = true; // optional timing GET at the existing receiver
+constexpr bool PRIORITISE_PULSEMIX = false; // shadow scoring first. True defers low scores until dawn
 constexpr bool ENABLE_DAY_BULK = true; // authenticated morning WAV delivery; SD retained
 constexpr bool ENABLE_WIFI_ACTIVITY_NOTICES = false; // optional live event metadata; adds connection gap
 // DeliveryPlan.h owns the daylight retry schedule.
@@ -439,6 +440,8 @@ float clipPeakPower=0;
 int64_t utcMinusBootUs=0;
 #include "ResilientStorage.h"
 #include "DayDelivery.h"
+void logLine(const char *fmt,...);
+#include "EventUpload.h"
 RTC_DATA_ATTR time_t deliveryNextEpoch=0;
 RTC_DATA_ATTR bool morningSyncPending=false;
 RTC_DATA_ATTR int32_t deliveryAuditWeek=-1;
@@ -552,7 +555,7 @@ bool useDestination() {
 }
 void printStatus() {
   if(!Serial || micRunning)return;
-  Serial.println("\nXiao SD v1.0.14 STATUS (credentials are not printed)");
+  Serial.println("\nXiao SD v1.0.15 STATUS (credentials are not printed)");
 #if defined(ARDUINO_USB_CDC_ON_BOOT)
   Serial.printf("USB_CDC_ON_BOOT=%d\n",ARDUINO_USB_CDC_ON_BOOT);
 #endif
@@ -586,17 +589,18 @@ void printStatus() {
   Serial.printf("WiFi_hostname=%s\n",Resilience::hostname());
   Serial.printf("INTEGRITY latched=%d journal_ready=%d backup_enabled=%d spi_hz=%u\n",Resilience::latched,Resilience::ready,strlen(BACKUP_BASE_URL)>0,unsigned(SD_SPI_HZ));
   Serial.printf("DAY_DELIVERY enabled=%d live_wifi_activity=%d next_epoch=%lld morning_sync_pending=%d\n",ENABLE_DAY_BULK,ENABLE_WIFI_ACTIVITY_NOTICES,(long long)deliveryNextEpoch,morningSyncPending);
+  EventUpload::status();
   Serial.printf("V1_TIMING retry_streak=%u retry_base_s=%u max_retry_s=%u guard_s=%u drain_s=%u folder_limit=%u\n",
     unsigned(deliveryNoProgress),unsigned(DeliveryPlan::retrySeconds(0)),unsigned(DeliveryPlan::retrySeconds(255)),
     unsigned(PRE_NIGHT_WAKE_SECONDS),unsigned(DELIVERY_DRAIN_SECONDS),unsigned(DeliveryPlan::NIGHT_FOLDER_CLIPS));
   Serial.println("Commands while idle: s=status l=journal w=send journal c=10s capture test t=storage test b=90s full-stack test u=upload bench WAVs R=clear SD latch");
 }
 void serviceSerial() {
-  if(micRunning)return;
+  if(micRunning || EventUpload::busy())return;
   static bool wasConnected=false;
   static uint32_t lastPrint=0;
   bool connected=bool(Serial),request=false;
-  while(Serial.available()) {
+  while(!EventUpload::busy() && Serial.available()) {
     char c=Serial.read();if(c=='s'||c=='S'||c=='?')request=true;
     if(c=='l')Serial.print(Resilience::journal());
     if(c=='w')Serial.println(uploadJournal()?"JOURNAL_UPLOAD_OK":"JOURNAL_UPLOAD_FAILED_OR_DISABLED");
@@ -668,6 +672,8 @@ bool syncClockForDelivery(bool holdConnection) {
     start=millis();while(!syncNotification.load() && uint32_t(millis()-start)<15000){serviceSerial();pattern(4,2000);delay(50);}
   }
   esp_sntp_stop();
+  if(syncNotification.load() && backupConfigured() && (!hadClock || preNightSyncStart>time(nullptr)+15))
+    EventUpload::checkConnected();
   if(!holdConnection || WiFi.status()!=WL_CONNECTED){
     WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);delay(100);
   }
@@ -851,7 +857,7 @@ bool openSession(const char *kind,time_t scheduleStart,time_t scheduleEnd) {
   anchorClock();
   logLine("SLEEP rtc_resume=%d cycles=%u last_sleep_seconds=%lld self_test=%d test_stage=%u last_ntp_ms=%u",resumedFromSleep,(unsigned)sleepCycles,(long long)lastSleepDurationSeconds,SLEEP_SELF_TEST,(unsigned)testStage,(unsigned)lastSyncDurationMs);
   logLine("POWER cpu_mhz=%u active_cpu_mhz=%u daytime_cpu_mhz=%u daytime_reduction=%d clock_switch_failures=%u",getCpuFrequencyMhz(),cpuPower.activeMHz(),cpuPower.idleMHz(),cpuPower.enabled(),cpuPower.failures());
-  logLine("Xiao SD overnight pilot v1.0.14 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
+  logLine("Xiao SD overnight pilot v1.0.15 field candidate kind=%s reset_reason=%s reset_code=%d boot_us=%llu",kind,resetReasonName(),(int)esp_reset_reason(),(unsigned long long)esp_timer_get_time());
   logLine("AUDIO fs=192000 detector_fs=96000 channels=1 bits=16 gain=8 cic3_decimation=16 detector_fir_taps=127 detector_fir_cutoff_hz=43000 sd_spi_hz=%u",unsigned(SD_SPI_HZ));
   logLine("DETECTOR experimental_highpass_20k rms_multiplier=%.2f min_rms=%.2f window_samples=512 windows_required=1",TRIGGER_RMS_MULTIPLIER,MIN_TRIGGER_RMS);
   logLine("RECORD pretrigger_samples=%u post_event_seconds=%u max_seconds=%u periodic_seconds=%u periodic_clip_seconds=%u",(unsigned)(PRE),(unsigned)(POST_EVENT_SECONDS),(unsigned)(MAX_CLIP_SECONDS),(unsigned)(PERIODIC_SECONDS),(unsigned)(PERIODIC_CLIP_SECONDS));
@@ -902,7 +908,7 @@ void rotateNightLog() {
   char prior[96];
   snprintf(prior,sizeof(prior),"%s",folder);
   snprintf(folder,sizeof(folder),"%s",next);
-  logLine("Xiao SD overnight pilot v1.0.14 field candidate kind=night continuation=1");
+  logLine("Xiao SD overnight pilot v1.0.15 field candidate kind=night continuation=1");
   logLine("SEGMENT_OPEN prior=%s seq=%u summary_scope=whole_night",prior,unsigned(clipSequence));
   logSyncState();
   logFile.flush();
@@ -920,6 +926,16 @@ void pauseCapture(const char *reason,bool valid) {
 }
 void closeSession(const char *reason) {
   stopMic();finishPreviousGap();
+  bool radioIdle=EventUpload::drain(sdMounted && !Resilience::latched,false);
+  EventUpload::status();
+  if(!radioIdle)Resilience::record("V1_EVENT shutdown_pending=1");
+  if(EventUpload::submitted){
+    char recap[190];
+    snprintf(recap,sizeof(recap),"V1_HYBRID boot_total=%u ack=%u receipts=%u failures=%u busy=%u cooldown=%u scored=%u flags=%u low_deferred=%u hold=%d",
+      EventUpload::submitted,EventUpload::delivered,EventUpload::marked,EventUpload::failed,EventUpload::skippedBusy,
+      EventUpload::cooling,EventUpload::scored,EventUpload::flagged,EventUpload::deferred,EventUpload::policy.captureHold);
+    Resilience::record(recap);
+  }
   {
     if(gapStartUs)logLine("GAP_OPEN id=%u start_boot_us=%llu no_resume_before_session_end=1",(unsigned)(gapNumber),(unsigned long long)gapStartUs);
     logLine("SUMMARY listened_samples=%llu listened_sample_seconds=%.6f event_clips=%u periodic_clips=%u clipped_samples=%u max_conversion_us=%u conversion_blocks_over_5333us=%u capture_errors=%u completed_gap_bound_seconds=%.6f",(unsigned long long)totalSamples,double(totalSamples)/PCM_SAMPLE_RATE_HZ,(unsigned)(eventClips),(unsigned)(periodicClips),(unsigned)(clipped),(unsigned)(maxProcessUs),(unsigned)(overBudget),(unsigned)(captureErrors),double(gapTotalUs)/1e6);
@@ -949,7 +965,7 @@ void closeSession(const char *reason) {
     char trace[192];snprintf(trace,sizeof(trace),"SD_FINAL stage=%s n=%llu bytes=%llu us=%llu max_us=%llu slow100=%llu slow500=%llu slow1000=%llu fail=%llu",SDTrace::name(stage),(unsigned long long)m.calls,(unsigned long long)m.bytes,(unsigned long long)m.totalUs,(unsigned long long)m.maxUs,(unsigned long long)m.slow100,(unsigned long long)m.slow500,(unsigned long long)m.slow1000,(unsigned long long)m.failed);Resilience::record(trace);Serial.println(trace);
   }
   // Preserve the journal for daytime delivery during scheduled warm-up.
-  if(strcmp(reason,"startup_check_complete") && strcmp(reason,"startup_check_failed") &&
+  if(radioIdle && strcmp(reason,"startup_check_complete") && strcmp(reason,"startup_check_failed") &&
      strcmp(reason,"error_retry_pending") &&
      (strcmp(reason,"sunrise") || !ENABLE_DAY_BULK || Resilience::latched || FORCE_WIFI_ONLY))
     uploadJournal();
@@ -973,6 +989,7 @@ bool verifyClipAfterRemount(const uint8_t *audio) {
 bool saveClip(const char *kind,const char *reason,bool valid) {
   // Called only after microphone stops. Checked persistence and RAM backup.
   led(true);if(!clipCount)return true;
+  EventUpload::collect(sdMounted && !Resilience::latched);
   if(sdMounted && !Resilience::latched && !enoughSpace()){Resilience::fault("space",folder);storageFault=true;}
   time_t clipEpoch=(time_t)(utcUs(clipStartUs)/1000000);struct tm d;gmtime_r(&clipEpoch,&d);
   char stamp[32],path[160];strftime(stamp,sizeof(stamp),"%Y%m%dT%H%M%SZ",&d);
@@ -1016,7 +1033,8 @@ bool saveClip(const char *kind,const char *reason,bool valid) {
   }
   if(!ok && !useDestination())return false;
   bool backupOK=false;
-  if((!ok || WIFI_BACKUP_HEALTHY_SD) && strlen(BACKUP_BASE_URL) && strlen(BACKUP_TOKEN)) {
+  if((!ok || WIFI_BACKUP_HEALTHY_SD) && strlen(BACKUP_BASE_URL) && strlen(BACKUP_TOKEN)
+     && EventUpload::drain(false,true)) {
     timing.wifiAttempted=true;
     stageStart=esp_timer_get_time();
     bool connected=Resilience::connect(WIFI_SSID,WIFI_PASSWORD);
@@ -1027,7 +1045,7 @@ bool saveClip(const char *kind,const char *reason,bool valid) {
       for(char *q=name;*q;q++)if(*q=='/')*q='_';
       // Upload original PCM in RAM, never reread the SD copy for backup.
       stageStart=esp_timer_get_time();
-      backupOK=Resilience::post(url.c_str(),BACKUP_TOKEN,name,(const uint8_t*)clip,bytes,hash,valid,utcUs(clipStartUs));
+      backupOK=Resilience::post(url.c_str(),BACKUP_TOKEN,name,(const uint8_t*)clip,bytes,hash,valid && strncmp(folder,"/bench_",7)!=0,utcUs(clipStartUs));
       timing.wifiUploadUs=esp_timer_get_time()-stageStart;
     }
     stageStart=esp_timer_get_time();
@@ -1066,7 +1084,12 @@ bool saveClip(const char *kind,const char *reason,bool valid) {
   if(!strcmp(kind,"event"))eventClips++;else periodicClips++;
   // Failed uploads are counted, then monitoring resumes for the next clip.
   // There is no unlimited RAM backlog; this clip is lost if neither copy succeeded.
-  logFile.flush();return useDestination();
+  logFile.flush();
+  if(!useDestination())return false;
+  EventUpload::collect(sdMounted && !Resilience::latched);
+  if(ok && sdMounted && !storageFault && !Resilience::latched && !wifiOnly)
+    EventUpload::offer(path,deliveryMeta,clip);
+  return true;
 }
 void acceptRead() {
   if(!runSamples) {
@@ -1114,7 +1137,7 @@ bool monitorNight(time_t sunrise) {
   while(time(nullptr)<sunrise) {
     pattern(recording?2:1,2000);
     if(!readBlock()) {
-      captureErrors++;pauseCapture("read_error",false);
+      captureErrors++;pauseCapture("read_error",false);EventUpload::captureError();
       logLine("ERROR audio_read code=%d overflows=%u",lastReadError,(unsigned)((unsigned)overflowCount));
       if(recording && clipCount)saveClip(periodic?"periodic":"event","read_error_partial",false);
       return false;
@@ -1208,7 +1231,7 @@ bool sleepUntil(time_t wake,bool forceForTest) {
   if(Serial && !forceForTest)return false;
   // Never enter sleep with an open recording or log. Morning closeSession()
   // flushes/closes the log and SD before this path can be reached.
-  if(micRunning || sdMounted || logFile)return false;
+  if(EventUpload::busy() || micRunning || sdMounted || logFile)return false;
   stopMic();esp_sntp_stop();WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);
   SPI.end();
   retainedSleep=RecorderSleep::Checkpoint{};
@@ -1297,19 +1320,23 @@ void setup() {
   SDTrace::mark(SDTrace::IDLE);
   restoreSleepState();
   if(!resumedFromSleep){deliveryNextEpoch=0;morningSyncPending=false;deliveryAuditWeek=-1;deliveryNoProgress=0;}
-  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.14 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
+  if(!resumedFromSleep){char msg[100];snprintf(msg,sizeof(msg),"BOOT v1.0.15 reset=%d clock_not_yet_verified=1",int(esp_reset_reason()));Resilience::record(msg);}
   WiFi.persistent(false);WiFi.mode(WIFI_OFF);
   DayLink::listen();
   ring=(int16_t*)heap_caps_malloc(PRE*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
   clip=(int16_t*)heap_caps_malloc(CLIP*RECORD_RATIO*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
   fatalConfig=!ring || !clip || !strcmp(WIFI_SSID,"YOUR_WIFI_NAME") || !strcmp(WIFI_PASSWORD,"YOUR_WIFI_PASSWORD") || strlen(WIFI_SSID)==0 ||
               (FORCE_WIFI_ONLY && (!ENABLE_WIFI_FALLBACK || !backupConfigured())) || SITE_LATITUDE< -65 || SITE_LATITUDE>65 || SITE_LONGITUDE< -180 || SITE_LONGITUDE>180 || MAX_CLIP_SECONDS<10;
+  EventUpload::begin(!fatalConfig && backupConfigured());
   buildFilters();delay(1500);
   if(fatalConfig && Serial)Serial.println("CONFIG FAULT: enter WiFi SSID and enable OPI PSRAM; check settings.");
 }
 void loop() {
+  // A network driver still shutting down must retain exclusive radio ownership.
+  if(EventUpload::busy()){EventUpload::collect(false);if(EventUpload::busy()){delay(20);return;}}
   if((Serial || powerFault) && !requestActiveCpu()){showFault();delay(50);return;}
   serviceSerial();
+  if(EventUpload::busy())return;
   if(fatalConfig){showFault();delay(25);return;}
   if(Resilience::latched && !(ENABLE_WIFI_FALLBACK && backupConfigured() && Resilience::ready)) {
     // Do not remount/retry writes to a suspect card. One journal transfer per boot.
@@ -1457,7 +1484,7 @@ bool connectDelivery(time_t deadline){
 
 bool runDayDelivery(bool bench,time_t deadline) {
   deliveryLastSent=0;
-  if(micRunning || sdMounted || logFile || !clockKnown || FORCE_WIFI_ONLY || Resilience::latched || !backupConfigured() || !clip || !requestActiveCpu())return false;
+  if(EventUpload::busy() || micRunning || sdMounted || logFile || !clockKnown || FORCE_WIFI_ONLY || Resilience::latched || !backupConfigured() || !clip || !requestActiveCpu())return false;
   if(time(nullptr)>=deadline)return false;
   bool mounted=SD.begin(SD_CS,SPI,SD_SPI_HZ);
   if(!mounted){SD.end();delay(100);mounted=SD.begin(SD_CS,SPI,SD_SPI_HZ);}
@@ -1524,6 +1551,7 @@ bool runDayDelivery(bool bench,time_t deadline) {
   Resilience::record(msg);Serial.println(msg);
   if(time(nullptr)<deadline && WiFi.status()==WL_CONNECTED && DayLink::ms()<v.end)
     postJournalConnected();
+  if(!bench && time(nullptr)+5<deadline && DayLink::ms()+5000<v.end)EventUpload::checkConnected();
   WiFi.setSleep(savedSleep);
   WiFi.disconnect(true,false);WiFi.mode(WIFI_OFF);
   DayLink::stats.active=false;

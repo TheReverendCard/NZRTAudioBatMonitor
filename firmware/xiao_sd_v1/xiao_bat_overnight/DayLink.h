@@ -1,5 +1,5 @@
 #pragma once
-// Daylight only, single owner. The normal SD recorder and its emergency
+// Single radio owner. Only daytime posts update stats. Recording and its emergency
 // RAM fallback never enter this path. Adapted from GUARD6 RTBoundedClient.
 #include <WiFi.h>
 #include <WiFiClient.h>
@@ -12,7 +12,7 @@
 
 namespace DayLink {
 // Fast scan can stop at the first matching node, even on multi-AP networks.
-// Prefer the strongest eligible AP for each new daytime connection.
+// Prefer the strongest eligible AP for each new delivery connection.
 static std::atomic<int> disconnectReason{0};
 inline void listen(){
   WiFi.onEvent([](arduino_event_id_t,arduino_event_info_t info){
@@ -71,7 +71,8 @@ struct StreamIO {
   IPAddress ip;
   uint16_t port=80;
   uint64_t yielded=0;
-  uint64_t nowMs(){return ms();}
+  const std::atomic<bool> *cancel=nullptr;
+  uint64_t nowMs(){return cancel && cancel->load()?UINT64_MAX:ms();}
   bool connect(uint32_t timeout){
     if(!client.connect(ip,port,int32_t(timeout)))return false;
     timeval tv={0,200000}; // bound lwIP close wait on early cancellation
@@ -103,7 +104,7 @@ struct StreamIO {
 // or redirect is permitted in a timed POST. Preserve the existing wire format.
 inline DayTransport::Result request(const char *url,const char *token,const char *name,
   const uint8_t *data,size_t n,uint32_t hash,bool valid,int64_t utc,uint32_t rateHz,
-  bool clip,uint64_t until){
+  bool clip,uint64_t until,const std::atomic<bool> *cancel=nullptr){
   DayTransport::Result bad;
   if(ms()>=until)return bad;
   if(WiFi.status()!=WL_CONNECTED){bad.code=DayTransport::LINK;return bad;}
@@ -113,7 +114,7 @@ inline DayTransport::Result request(const char *url,const char *token,const char
   if(!path || path==host || path-host>=24 || strcmp(path,clip?"/clip":"/journal"))return bad;
   char server[24]={};
   memcpy(server,host,size_t(path-host));
-  StreamIO io;
+  StreamIO io;io.cancel=cancel;
   char *port=strchr(server,':');
   if(port){
     *port++=0;
@@ -132,7 +133,7 @@ inline DayTransport::Result request(const char *url,const char *token,const char
     "POST %s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n"
     "Authorization: Bearer %s\r\nContent-Length: %u\r\n"
     "X-Name: %s\r\nX-FNV1a: %08lx\r\nX-Capture-Valid: %d\r\n"
-    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.14\r\n"
+    "X-Start-UTC-Us: %lld\r\nX-Firmware: XiaoSD-1.0.15\r\n"
     "X-Sample-Rate: %u\r\n\r\n",path,server,unsigned(io.port),token,unsigned(n),
     name,(unsigned long)hash,int(valid),(long long)utc,unsigned(rateHz));
   if(h<0 || h>=int(sizeof(headers)))return bad;

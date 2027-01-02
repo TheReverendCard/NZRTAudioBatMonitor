@@ -40,6 +40,20 @@ inline void receiptText(char *b,size_t n,uint32_t bytes,uint32_t hash){snprintf(
 // A valid durable receipt records the exact size/hash previously ACKed. Check
 // the current WAV size as well. Corrupted or missing markers are retried.
 inline bool hasReceipt(const char *wav,const char *ack){char b[140],expected[140],extra;unsigned bytes;unsigned long hash;struct stat st;if(!textRead(ack,b,sizeof(b))||sscanf(b,"XSD_ACK1 %u %lx %c",&bytes,&hash,&extra)!=2||!bytes||::stat(wav,&st)!=0||st.st_size!=off_t(bytes+44))return false;char side[240];Meta m;if(addSuffix(side,sizeof(side),wav,".upload")&&readMeta(side,m)&&(m.bytes!=bytes||m.hash!=uint32_t(hash)))return false;receiptText(expected,sizeof(expected),bytes,uint32_t(hash));return !strcmp(b,expected);}
+// Only the recorder task may convert a verified HTTP ACK to a durable
+// .acked marker. Require the same on-card identity even after rotation.
+inline bool commitEventReceipt(const char *wav,const Meta &m) {
+  char ack[240],side[240],receipt[140];
+  Meta disk;
+  struct stat st;
+  if(!isEvent(wav) || (strncmp(wav,"/sd/night_",10) && strncmp(wav,"/sd/bench_",10)) ||
+     !addSuffix(ack,sizeof(ack),wav,".acked") || !addSuffix(side,sizeof(side),wav,".upload") ||
+     !readMeta(side,disk) || !m.valid || disk.valid!=m.valid || disk.utc!=m.utc ||
+     disk.rate!=m.rate || disk.hash!=m.hash || disk.bytes!=m.bytes ||
+     ::stat(wav,&st)!=0 || st.st_size!=off_t(m.bytes+44))return false;
+  receiptText(receipt,sizeof(receipt),m.bytes,m.hash);
+  return atomicText(ack,receipt) && hasReceipt(wav,ack);
+}
 inline bool makeName(char *out,size_t n,const char *wav){const char *rel=!strncmp(wav,"/sd/",4)?wav+4:wav;int k=snprintf(out,n,"%012llx_%s",(unsigned long long)ESP.getEfuseMac(),rel);if(k<0||size_t(k)>=n)return false;for(char *c=out;*c;c++)if(*c=='/')*c='_';return true;}
 inline bool activity(const char *url,const char *token,const char *wav,const Meta &m,int *responseCode=nullptr){char name[220],body[420];if(!makeName(name,sizeof(name),wav)||strlen(name)+13>=sizeof(name))return false;int n=snprintf(body,sizeof(body),"ACTIVITY_V1 device_id=%012llx start_utc_us=%lld duration_s=%.6f score_rms=%.3f threshold_rms=%.3f capture_valid=%d storage=SD_VERIFIED kind=event file=%s\n",(unsigned long long)ESP.getEfuseMac(),(long long)m.utc,double(m.bytes)/(m.rate*2),double(m.score),double(m.threshold),m.valid,name);if(n<=0||n>=int(sizeof(body)))return false;strcat(name,".activity.txt");return Resilience::post(url,token,name,(const uint8_t*)body,n,Resilience::fnv((const uint8_t*)body,n),true,0,192000,responseCode);}
 inline bool deliverActivity(const char *url,const char *token,const char *wav,const Meta &meta,bool bench,int *code){if(bench||!isEvent(wav)||!meta.valid)return true;char p[240];if(!addSuffix(p,sizeof(p),wav,".activity.acked"))return false;if(exactText(p,ACTIVITY_ACK))return true;return activity(url,token,wav,meta,code)&&atomicText(p,ACTIVITY_ACK);}

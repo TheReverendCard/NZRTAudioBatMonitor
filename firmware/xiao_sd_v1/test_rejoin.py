@@ -111,6 +111,7 @@ struct Radio {
     }
 } WiFi;
 vector<string> notes, posted;
+namespace EventUpload { bool busy(){return false;} void checkConnected(){} }
 namespace Resilience {
     bool latched=false;
     const char *hostname(){return "fake";}

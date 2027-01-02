@@ -25,15 +25,15 @@ link=(f/'DayLink.h').read_text()
 assert link.index('WIFI_ALL_CHANNEL_SCAN')<link.index('WIFI_CONNECT_AP_BY_SIGNAL')
 assert s.count('DayLink::prepareStation();')==2 and 'DayLink::apTag()' in s
 assert 'DayLink::stats.active' in h and 'DayLink::post(' in h
-assert 'XiaoSD-1.0.14' in (f/'DayLink.h').read_text()
-assert 'XiaoSD-1.0.14' in h and 'Xiao SD v1.0.14 STATUS' in s
+assert 'XiaoSD-1.0.15' in (f/'DayLink.h').read_text()
+assert 'XiaoSD-1.0.15' in h and 'Xiao SD v1.0.15 STATUS' in s
 assert 'now<start-(time_t)PRE_NIGHT_WAKE_SECONDS' in s and 'DeliveryPlan::retrySeconds(0)' in s and 'DeliveryPlan::retrySeconds(255)' in s
 assert 'RecorderSleep::wakeAt(now,start,due,retry,' in s
 assert 'if(c==\'u\')deliveryTest();' in s and 'runDayDelivery(true,' in s
 assert 'DayDelivery::writeMeta(path,deliveryMeta)' in s
 assert '!ok || WIFI_BACKUP_HEALTHY_SD' in s
 assert 'verifyClipAfterRemount((const uint8_t*)clip)' in s
-assert 'Resilience::post(clipUrl' in q and 'DAY_DELIVERY NO_ACK' in q and q.index('Resilience::post(clipUrl')<q.index('atomicText(ack,receipt)')
+assert 'Resilience::post(clipUrl' in q and 'DAY_DELIVERY NO_ACK' in q and q.index('Resilience::post(clipUrl')<q.index('atomicText(ack,receipt)',q.index('inline bool scan('))
 assert 'reconcile(dir,bench,deadline' in q and 'deliveryAuditWeek!=week' in s
 assert 'night_' in q and 'startup_' in q and 'bench_' in q
 assert 'meta.valid=0' in q and 'meta.hash!=disk.hash' in q and 'suffix(f->d_name,".wav")' in q
@@ -44,7 +44,7 @@ if b.exists():
     old=b.read_text(encoding='utf-8-sig')
     for start,end in [('bool monitorNight(', 'void printSchedule('),('bool startupRecording(', 'bool monitorNight('),('bool startMic(', 'void remember('),('bool calibrate(', 'bool startupRecording(')]:
         body=lambda t:t[t.index(start):t.index(end,t.index(start)+len(start))]
-        assert body(old)==body(s),start
+        assert body(old)==body(s).replace("EventUpload::captureError();",""),start
     for name in ['PERIODIC_SECONDS','PERIODIC_CLIP_SECONDS','MAX_CLIP_SECONDS','POST_EVENT_SECONDS','TRIGGER_RMS_MULTIPLIER','MIN_TRIGGER_RMS','RECORD_RATE_HZ','PCM_SAMPLE_RATE_HZ','SD_SPI_HZ']:
         get=lambda t:re.search(r'\b'+name+r'\s*=\s*([^;]+);',t).group(1)
         assert get(s)==get(old),name
@@ -55,4 +55,11 @@ assert 'files.receiptHint(leaf)' in q and 'clean && !expired() && reconcile(dir,
 assert 'lastProgress=esp_timer_get_time();' in q and 't.stop="no_progress"' in q
 assert 't.stop="cutoff"' in q
 assert 'totals.pending && !totals.failed && totals.sent' in s and 'time(nullptr)<deadline);' in s
-print('V1.0.14 source invariants PASS (not hardware or transport qualification)')
+ev=(f/'EventUpload.h').read_text(encoding='utf8')
+assert 'PRIORITISE_PULSEMIX = false' in s and 'REMOTE_DELIVERY_CONTROL = true' in s
+assert 'DayLink::request(' in ev and 'DayLink::prepareStation();' in ev and 'DayLink::stats' not in ev
+assert 'EventUpload::offer(' in s and 'EventUpload::drain(false,true)' in s
+assert 'EventUpload::busy()' in deliver and s.index('EventUpload::status();')<s.index('V1_TIMING')
+assert 'if(micRunning || EventUpload::busy())return;' in s and 'while(!EventUpload::busy() && Serial.available())' in s
+assert 'EventUpload::captureError();' in s and 'DayDelivery::commitEventReceipt(' in ev
+print('V1.0.15 source invariants PASS (not hardware or transport qualification)')

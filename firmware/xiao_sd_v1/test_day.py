@@ -257,16 +257,17 @@ int main(){
  puts("PASS recovery, priority, restart, bench isolation, activity, corruption, low RAM, retries, idle and deadline");
 }
 '''
-with tempfile.TemporaryDirectory() as tmp:
-    tmp=Path(tmp);cpp=tmp/'sim.cpp';cpp.write_text(mock+header+tests,encoding='utf-8')
-    exe=tmp/('sim.exe' if os.name=='nt' else 'sim')
-    cmd=(['cl','/nologo','/utf-8','/std:c++17','/EHsc','/D_CRT_SECURE_NO_WARNINGS','/I'+str(d),str(cpp),'/Fe:'+str(exe)] if os.name=='nt' else
-          ['g++','-std=c++17','-Wall','-Wextra','-I'+str(d),str(cpp),'-o',str(exe)])
-    subprocess.run(cmd,cwd=tmp,check=True)
-    subprocess.run([str(exe)],check=True,cwd=tmp)
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp=Path(tmp);cpp=tmp/'sim.cpp';cpp.write_text(mock+header+tests,encoding='utf-8')
+        exe=tmp/('sim.exe' if os.name=='nt' else 'sim')
+        cmd=(['cl','/nologo','/utf-8','/std:c++17','/EHsc','/D_CRT_SECURE_NO_WARNINGS','/I'+str(d),str(cpp),'/Fe:'+str(exe)] if os.name=='nt' else
+              ['g++','-std=c++17','-Wall','-Wextra','-I'+str(d),str(cpp),'-o',str(exe)])
+        subprocess.run(cmd,cwd=tmp,check=True)
+        subprocess.run([str(exe)],check=True,cwd=tmp)
 
 # This is also the CI entry point for the delivery simulations.
 if __name__ == "__main__":
     import sys
-    for suite in ("test_transport.py", "test_rejoin.py"):
+    for suite in ("test_transport.py", "test_rejoin.py", "test_hybrid.py", "test_event_priority.py", "remote/test_remote.py"):
         subprocess.run([sys.executable, "-B", str(root / suite)], check=True)
