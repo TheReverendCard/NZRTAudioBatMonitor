@@ -2,7 +2,7 @@
 """Shared-storage r10 edits on top of the checked v1.19.0 repeater overlay."""
 from prepare import edit
 
-FILES = ("R8Types.h", "R8Radio.h", "R8Runtime.h", "R8Delivery.h", "TankFrame.h", "LineStore.h")
+FILES = ("R8Types.h", "R8Radio.h", "R8Runtime.h", "R8Delivery.h", "TankFrame.h", "LineStore.h", "BA1Route.h")
 
 
 def stage(changes, app):
@@ -12,7 +12,10 @@ def stage(changes, app):
     site = app / "SiteGateway.cpp"
     changes[site] = b'#define SITE_R8 1\n' + changes[site].replace(b'D5-01-r7', b'D5-01-r10')
     changes[mesh] = changes[mesh].replace(b'D5-01-r7', b'D5-01-r10')
-    edit(changes, head, '#include <Mesh.h>', '#include <Mesh.h>\n#include "R8Radio.h"')
+    edit(changes, site, '#include "Gateway.h"', '#include "Gateway.h"\n#include "BA1Route.h"')
+    edit(changes, site, '  if (!direct || !response || !cap) return false;',
+         '  if (!BatRoute::durableReceipt(direct,event.kind==BatActivity) || !response || !cap) return false;')
+    edit(changes, head, '#include <Mesh.h>', '#include <Mesh.h>\n#include "R8Radio.h"\n#include "BA1Route.h"')
     edit(changes, head, '  int  matching_peer_indexes[MAX_CLIENTS];', '''  int matching_peer_indexes[MAX_CLIENTS+SitePeers];
   bool sensor_key_ok=false;
   uint8_t sensor_key[32]={};
@@ -55,9 +58,10 @@ bool siteSensorAllowed(const uint8_t *key) {
 }
 void MyMesh::sensorMessage(mesh::Packet* packet,const uint8_t *key,const uint8_t *secret,
                            const uint8_t *data,size_t len) {
-  // The upper path_len bits encode hash width even with zero hops remaining.
-  // A consumed path gives no reverse route. Receipts are always one-hop.
-  const bool direct=packet->getRouteType()==ROUTE_TYPE_DIRECT && packet->getPathHashCount()==0;
+  // A direct route has no reverse path once consumed. A flood request needs
+  // a routed encrypted receipt to its authenticated peer, not a group message.
+  const bool direct=packet->isRouteDirect() && packet->getPathHashCount()==0;
+  if (!BatRoute::addressed(direct,packet->isRouteFlood())) return;
   uint8_t buf[96]={};
   if (!siteRecord(key,data,len,direct,(char*)buf+5,sizeof(buf)-5)) return;
   uint32_t ts=getRTCClock()->getCurrentTimeUnique();
@@ -65,7 +69,10 @@ void MyMesh::sensorMessage(mesh::Packet* packet,const uint8_t *key,const uint8_t
   buf[4]=(TXT_TYPE_PLAIN<<2);
   mesh::Identity dest(key);
   auto response=createDatagram(PAYLOAD_TYPE_TXT_MSG,dest,secret,buf,5+strlen((char*)buf+5));
-  if (response) sendDirect(response,packet->path,0,TXT_ACK_DELAY);
+  if (response) {
+    if (direct) sendDirect(response,packet->path,0,TXT_ACK_DELAY);
+    else sendFloodReply(response,TXT_ACK_DELAY,packet->getPathHashSize());
+  }
 }
 '''
     changes[main] += b'\nunsigned siteBatteryMv() { return board.getBattMilliVolts(); }\n'

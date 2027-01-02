@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Host tests only. Never transmit simulated messages on a live mesh.
+#include "BA1Route.h"
 #include "R8Types.h"
 #include "test_line_store.h"
 #include <cassert>
@@ -205,6 +206,9 @@ void mixedOutage() {
 
 int main() {
   tank();
+  assert(!BatRoute::fallback(0) && BatRoute::fallback(1) && BatRoute::fallback(UINT32_MAX));
+  assert(BatRoute::addressed(true,false) && BatRoute::addressed(false,true) && !BatRoute::addressed(false,false));
+  assert(BatRoute::durableReceipt(true,false) && BatRoute::durableReceipt(false,true) && !BatRoute::durableReceipt(false,false));
   receipts();
   retryTiming();
   power();

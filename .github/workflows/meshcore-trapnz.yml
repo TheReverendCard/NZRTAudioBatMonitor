@@ -1,7 +1,7 @@
 name: MeshCore Trap.NZ bench checks
 on:
   push:
-    branches: [exp/meshcore-trapnz-translator, exp/meshcore-trapnz-bench-v2]
+    branches: [exp/meshcore-trapnz-translator, exp/meshcore-trapnz-bench-v2, candidate/r1-bat-route]
     paths: ['firmware/meshcore_trapnz/**', '.github/workflows/meshcore-trapnz.yml']
   workflow_dispatch:
 permissions:
